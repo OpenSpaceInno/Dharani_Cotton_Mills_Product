@@ -49,7 +49,7 @@ if %ERRORLEVEL% EQU 0 (
 echo.
 
 :: 3. Check Port 3306 Listening
-echo [3/3] Checking Port 3306 Local Connection...
+echo [3/5] Checking Port 3306 Local MySQL Connection...
 netstat -ano | find "3306" | find "LISTENING" >nul 2>&1
 if %ERRORLEVEL% EQU 0 (
     echo    [PASS] Local MySQL is actively listening on Port 3306.
@@ -57,6 +57,33 @@ if %ERRORLEVEL% EQU 0 (
     echo    [FAIL] Nothing is listening on Port 3306!
     echo           Ensure MySQL Server is started.
     set "ALL_OK=0"
+)
+echo.
+
+:: 4. Check Camera Network Reachability on 192.168.10.x subnet
+echo [4/5] Checking Camera Network Connectivity (Subnet 192.168.10.x)...
+ping -n 1 -w 1000 192.168.10.201 >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo    [PASS] Camera 1 (192.168.10.201) is RESPONSIVE on local network.
+) else (
+    echo    [WARN] Camera 1 (192.168.10.201) is UNREACHABLE!
+    echo           Laptop Ethernet adapter may need a static IP: 192.168.10.50 (Mask: 255.255.255.0)
+)
+ping -n 1 -w 1000 192.168.10.202 >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo    [PASS] Camera 2 (192.168.10.202) is RESPONSIVE on local network.
+) else (
+    echo    [WARN] Camera 2 (192.168.10.202) is UNREACHABLE!
+)
+echo.
+
+:: 5. Check MediaMTX HLS Gateway Port 8888
+echo [5/5] Checking HLS Video Gateway (Port 8888)...
+netstat -ano | find "8888" | find "LISTENING" >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo    [PASS] HLS Video Gateway is RUNNING on Port 8888.
+) else (
+    echo    [INFO] Video Gateway will auto-start when Dharani Weighbridge is launched.
 )
 echo.
 

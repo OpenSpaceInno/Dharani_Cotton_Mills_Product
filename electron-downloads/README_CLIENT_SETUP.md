@@ -52,12 +52,27 @@ Double-click `verify-system.bat` in this folder. It will display a green confirm
 
 ---
 
-### Step 4: Install & Launch Dharani Weighbridge
-1. Double-click `Dharani-Weighbridge-Setup-1.0.3-x64.exe` to install.
-2. Open **Dharani Weighbridge** from your Desktop shortcut.
-3. Sign in with the default credentials:
+### Step 4: Configure Client Laptop Network for CCTV Cameras (Crucial for Live Video)
+The cameras have static IPs on the `192.168.10.x` subnet (`192.168.10.201`, `192.168.10.202`). A new Windows laptop's Ethernet defaults to DHCP, which cannot see the cameras.
+1. Press `Win + R`, type `ncpa.cpl` and press Enter.
+2. Right-click your **Ethernet** adapter (connected to the camera switch) and select **Properties**.
+3. Double-click **Internet Protocol Version 4 (TCP/IPv4)**.
+4. Select **Use the following IP address**:
+   - **IP address**: `192.168.10.50` (or `192.168.10.99`)
+   - **Subnet mask**: `255.255.255.0`
+   - **Default gateway**: `192.168.10.1`
+5. Click **OK** on both windows.
+
+---
+
+### Step 5: Install & Launch Dharani Weighbridge
+1. Double-click `Dharani-Weighbridge-Setup-1.0.7-x64.exe` to install.
+2. If Windows Defender Firewall asks to allow network access, check **both Private and Public** and click **Allow access**.
+3. Open **Dharani Weighbridge** from your Desktop shortcut.
+4. Sign in with the default credentials:
    - **Username or Email**: `admin`
    - **Password**: `admin123`
-4. Click **Access System →**.
-
-The application will automatically initialize the local `dharani_weighbridge` database and begin synchronizing with the central server every 5 minutes.
+5. Go to **Device Config** → **Edit Camera**:
+   - Select preset: **`CTOCAM / GV Main (/live/ch0)`** (or click **`⚡ Auto-Detect Stream Path`**).
+   - Enter your camera password and click **Save Changes**.
+6. Open **Gate Monitor** — all camera feeds will display live 24/7.
