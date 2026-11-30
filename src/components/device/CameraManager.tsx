@@ -686,23 +686,6 @@ return (
                     type="button"
                     variant="outline"
                     size="sm"
-                    className={`h-7 text-[10px] justify-start px-2 font-mono ${formData.stream_path === '/live/ch0' ? 'border-primary bg-primary/10 text-primary font-semibold' : ''}`}
-                    onClick={() => {
-                      const path = '/live/ch0';
-                      setFormData({
-                        ...formData,
-                        stream_path: path,
-                        port: 554,
-                        rtsp_url: buildRtspUrl(formData.username, formData.password, formData.ip_address, 554, path)
-                      });
-                    }}
-                  >
-                    CTOCAM / GV Main (/live/ch0)
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
                     className={`h-7 text-[10px] justify-start px-2 font-mono ${formData.stream_path === '/live/ch1' ? 'border-primary bg-primary/10 text-primary font-semibold' : ''}`}
                     onClick={() => {
                       const path = '/live/ch1';
@@ -714,7 +697,24 @@ return (
                       });
                     }}
                   >
-                    CTOCAM / GV Sub (/live/ch1)
+                    ⭐ CTOCAM Sub (H.264 - /live/ch1)
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className={`h-7 text-[10px] justify-start px-2 font-mono ${formData.stream_path === '/live/ch0' ? 'border-primary bg-primary/10 text-primary font-semibold' : ''}`}
+                    onClick={() => {
+                      const path = '/live/ch0';
+                      setFormData({
+                        ...formData,
+                        stream_path: path,
+                        port: 554,
+                        rtsp_url: buildRtspUrl(formData.username, formData.password, formData.ip_address, 554, path)
+                      });
+                    }}
+                  >
+                    CTOCAM Main (/live/ch0)
                   </Button>
                   <Button
                     type="button"

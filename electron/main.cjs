@@ -32,6 +32,14 @@ const http   = require('http');
 const fs     = require('fs');
 const { pathToFileURL } = require('url');
 
+// ─── Hardware Video Decoding & Codec Compatibility (CCTV Streams) ────────────
+app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+
 // ─── Constants ────────────────────────────────────────────────────────────────
 const APP_NAME     = 'Dharani Weighbridge';
 const SERVER_PORT  = Number(process.env.PORT) || 3001;

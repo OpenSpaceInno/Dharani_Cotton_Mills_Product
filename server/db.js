@@ -278,12 +278,12 @@ async function initializeDatabase() {
         SET ip_address = SUBSTRING_INDEX(ip_address, '@', -1)
         WHERE ip_address LIKE '%@%'
       `);
-      // Update any obsolete stream paths to CTOCAM / GeoVision standard /live/ch0
+      // Update any obsolete stream paths to CTOCAM / GeoVision standard SubStream /live/ch1 (H.264)
       await dbConnection.query(`
         UPDATE device_rtsp_config 
-        SET stream_path = '/live/ch0',
-            url = REPLACE(REPLACE(url, '/ch1/main/av_stream', '/live/ch0'), '/rtsp/streaming?channel=01&subtype=0', '/live/ch0'),
-            direct_url = REPLACE(REPLACE(direct_url, '/ch1/main/av_stream', '/live/ch0'), '/rtsp/streaming?channel=01&subtype=0', '/live/ch0')
+        SET stream_path = '/live/ch1',
+            url = REPLACE(REPLACE(url, '/ch1/main/av_stream', '/live/ch1'), '/rtsp/streaming?channel=01&subtype=0', '/live/ch1'),
+            direct_url = REPLACE(REPLACE(direct_url, '/ch1/main/av_stream', '/live/ch1'), '/rtsp/streaming?channel=01&subtype=0', '/live/ch1')
         WHERE stream_path LIKE '%ch1/main%' OR stream_path LIKE '%/rtsp/streaming%'
       `);
     } catch (_) {}
@@ -300,9 +300,9 @@ async function initializeDatabase() {
     await dbConnection.query(`
       INSERT IGNORE INTO device_rtsp_config (device_id, url, direct_url, hls_proxy_url, stream_path, port, enabled)
       VALUES 
-        ('cam_gate_1', 'rtsp://admin:Password@123@192.168.10.201:554/live/ch0', 'rtsp://admin:Password@123@192.168.10.201:554/live/ch0', 'http://localhost:8888/cam1/index.m3u8', '/live/ch0', 554, 1),
-        ('cam_scale_1', 'rtsp://admin:Password@123@192.168.10.202:554/live/ch0', 'rtsp://admin:Password@123@192.168.10.202:554/live/ch0', 'http://localhost:8888/cam2/index.m3u8', '/live/ch0', 554, 1),
-        ('cam_gate_3', 'rtsp://admin:Password@123@192.168.10.203:554/live/ch0', 'rtsp://admin:Password@123@192.168.10.203:554/live/ch0', 'http://localhost:8888/cam3/index.m3u8', '/live/ch0', 554, 1)
+        ('cam_gate_1', 'rtsp://admin:Password@123@192.168.10.201:554/live/ch1', 'rtsp://admin:Password@123@192.168.10.201:554/live/ch1', 'http://localhost:8888/cam1/index.m3u8', '/live/ch1', 554, 1),
+        ('cam_scale_1', 'rtsp://admin:Password@123@192.168.10.202:554/live/ch1', 'rtsp://admin:Password@123@192.168.10.202:554/live/ch1', 'http://localhost:8888/cam2/index.m3u8', '/live/ch1', 554, 1),
+        ('cam_gate_3', 'rtsp://admin:Password@123@192.168.10.203:554/live/ch1', 'rtsp://admin:Password@123@192.168.10.203:554/live/ch1', 'http://localhost:8888/cam3/index.m3u8', '/live/ch1', 554, 1)
     `);
 
     // Create weighbridge_devices table

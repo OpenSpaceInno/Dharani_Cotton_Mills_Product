@@ -174,6 +174,42 @@ export function LiveFeedViewer({
     loadOrCreateRTSPConfig();
   }, [loadOrCreateRTSPConfig]);
 
+  // Quick switch stream path (e.g. to SubStream H.264 or MainStream)
+  const handleSwitchStreamPath = useCallback(async (newPath: string) => {
+    if (!cameraIp) {
+      toast.error('Camera IP address is not configured');
+      return;
+    }
+    try {
+      const u = rtspConfig?.username || 'admin';
+      const p = rtspConfig?.password || '';
+      const creds = u && p ? `${u}:${p}@` : (u ? `${u}@` : '');
+      const cleanPath = newPath.startsWith('/') ? newPath : `/${newPath}`;
+      const directUrl = `rtsp://${creds}${cameraIp}:554${cleanPath}`;
+      toast.info(`Switching stream path to ${cleanPath}...`);
+      
+      await api.saveRTSPConfig({
+        device_id: camera.id,
+        deviceId: camera.id,
+        stream_path: cleanPath,
+        streamPath: cleanPath,
+        port: 554,
+        url: directUrl,
+        direct_url: directUrl,
+        directUrl: directUrl,
+        username: u,
+        password: p,
+        enabled: 1
+      });
+
+      await loadOrCreateRTSPConfig();
+      setReconnectCount(prev => prev + 1);
+      toast.success(`Active stream changed to ${cleanPath}`);
+    } catch (err: any) {
+      toast.error('Switch error: ' + (err.message || 'Failed'));
+    }
+  }, [camera.id, cameraIp, rtspConfig?.username, rtspConfig?.password, loadOrCreateRTSPConfig]);
+
   // Connect HLS Stream (with resilient auto-reconnect without refresh)
   const connectHlsStream = useCallback(() => {
     if (!rtspConfig?.hlsProxyUrl || !videoRef.current) return;
@@ -251,7 +287,17 @@ export function LiveFeedViewer({
         setStreamStatus('connected');
       };
 
+      video.onerror = () => {
+        const err = video.error;
+        console.warn(`[${camera.id}] HTML5 Video error:`, err?.code, err?.message);
+        if ((err?.code === 3 || err?.code === 4) && rtspConfig?.streamPath !== '/live/ch1') {
+          toast.warning('Video codec incompatible with display. Switching to SubStream (H.264)...');
+          handleSwitchStreamPath('/live/ch1');
+        }
+      };
+
       let networkRetryCount = 0;
+      let mediaErrorCount = 0;
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
           switch (data.type) {
@@ -267,8 +313,13 @@ export function LiveFeedViewer({
               }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
-              console.warn(`[${camera.id}] HLS media error (${data.details}), recovering...`);
+              mediaErrorCount++;
+              console.warn(`[${camera.id}] HLS media error (${data.details}), recovering (${mediaErrorCount})...`);
               hls.recoverMediaError();
+              if (mediaErrorCount >= 2 && rtspConfig?.streamPath !== '/live/ch1') {
+                console.warn(`[${camera.id}] Persistent media error (possible H.265 stream). Switching to SubStream /live/ch1...`);
+                handleSwitchStreamPath('/live/ch1');
+              }
               break;
             default:
               console.warn(`[${camera.id}] Fatal HLS stream error (${data.details}), retrying...`);
@@ -289,7 +340,7 @@ export function LiveFeedViewer({
         scheduleReconnect(5000);
       });
     }
-  }, [rtspConfig?.hlsProxyUrl, camera.id]);
+  }, [rtspConfig?.hlsProxyUrl, camera.id, handleSwitchStreamPath, rtspConfig?.streamPath]);
 
   useEffect(() => {
     connectHlsStream();
@@ -458,6 +509,10 @@ export function LiveFeedViewer({
                 <span>•</span>
                 <span>LIVE</span>
                 <span>•</span>
+                <span className="text-[10px] bg-emerald-950/80 text-emerald-300 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                  {rtspConfig?.streamPath === '/live/ch1' ? 'SubStream (H.264)' : (rtspConfig?.streamPath || 'RTSP')}
+                </span>
+                <span>•</span>
                 <span>{currentTime}</span>
               </div>
 
@@ -557,11 +612,31 @@ export function LiveFeedViewer({
                 <Button
                   size="sm"
                   variant="outline"
+                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${rtspConfig?.streamPath === '/live/ch1' ? 'border-emerald-500 text-emerald-400 bg-emerald-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
+                  onClick={() => handleSwitchStreamPath('/live/ch1')}
+                  title="Switch to low-latency H.264 SubStream"
+                >
+                  ⚡ SubStream (H.264)
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${rtspConfig?.streamPath === '/live/ch0' ? 'border-emerald-500 text-emerald-400 bg-emerald-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
+                  onClick={() => handleSwitchStreamPath('/live/ch0')}
+                  title="Switch to 4K MainStream"
+                >
+                  MainStream (/ch0)
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="outline"
                   className="h-8 text-xs gap-1.5 px-3 border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200"
                   onClick={handleSwitchToRTSP}
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  Retry Connection
+                  Retry
                 </Button>
 
                 {cameraIp && (
@@ -572,7 +647,7 @@ export function LiveFeedViewer({
                     onClick={() => window.open(`http://${cameraIp}`, '_blank')}
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
-                    Open Camera Web UI
+                    Open Camera UI
                   </Button>
                 )}
               </div>

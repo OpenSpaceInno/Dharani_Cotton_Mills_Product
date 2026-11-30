@@ -418,15 +418,15 @@ app.post('/api/cameras/auto-detect', async (req, res) => {
     }
 
     const CANDIDATES = [
-      // CTOCAM / GV-DNC5643 & Xiongmai models (Primary for current client setup)
+      // CTOCAM / GV-DNC5643 & Xiongmai models — Prefer SubStream (H.264) for smooth live dashboard view
+      { name: 'CTOCAM / GV-DNC5643 SubStream (H.264)', path: '/live/ch1', port: 554 },
       { name: 'CTOCAM / GV-DNC5643 MainStream', path: '/live/ch0', port: 554 },
-      { name: 'CTOCAM / GV-DNC5643 SubStream', path: '/live/ch1', port: 554 },
-      { name: 'CTOCAM ONVIF Stream 1', path: '/stream1', port: 554 },
-      { name: 'CTOCAM ONVIF Stream 2', path: '/stream2', port: 554 },
-      { name: 'GeoVision RTSP Main (Port 8554)', path: '/CH001.sdp', port: 8554 },
+      { name: 'CTOCAM ONVIF SubStream 2', path: '/stream2', port: 554 },
+      { name: 'CTOCAM ONVIF MainStream 1', path: '/stream1', port: 554 },
       { name: 'GeoVision RTSP Sub (Port 8554)', path: '/CH002.sdp', port: 8554 },
-      { name: 'GeoVision RTSP Main (Port 554)', path: '/CH001.sdp', port: 554 },
+      { name: 'GeoVision RTSP Main (Port 8554)', path: '/CH001.sdp', port: 8554 },
       { name: 'GeoVision RTSP Sub (Port 554)', path: '/CH002.sdp', port: 554 },
+      { name: 'GeoVision RTSP Main (Port 554)', path: '/CH001.sdp', port: 554 },
       // Hikvision models
       { name: 'Hikvision Substream (/102)', path: '/Streaming/Channels/102', port: 554 },
       { name: 'Hikvision Mainstream (/101)', path: '/Streaming/Channels/101', port: 554 },
@@ -5598,6 +5598,9 @@ async function startServer() {
     console.log(`🎯 ANPR endpoints available at http://localhost:${PORT}/api/anpr`);
   });
 
+  // Ensure camera streaming proxy is online immediately without waiting for DB retry
+  checkAndStartMediaMtx();
+
   // Background initialization of DB, hardware services, and sync worker
   (async () => {
     const maxDbAttempts = Number(process.env.DB_STARTUP_RETRIES) || 24;
@@ -5618,9 +5621,6 @@ async function startServer() {
     } else {
       console.log('⚠️  Warning: Database connection failed. Please check MySQL configuration.');
     }
-
-    // Ensure camera streaming proxy is online
-    checkAndStartMediaMtx();
     
     // Start Ventek Weighbridge serial integration service
     ventekSerialService.start();
