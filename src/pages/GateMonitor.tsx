@@ -365,33 +365,27 @@ const GateMonitor = () => {
           </div>
         ) : (
           <div className={`grid grid-cols-1 ${cameras.length > 1 ? 'md:grid-cols-2' : ''} gap-6`}>
-            {cameras.map((camera, idx) => (
-              <LiveFeedViewer 
-                key={camera.id} 
+            {cameras.map((camera) => (
+              <LiveFeedViewer
+                key={camera.id}
                 camera={camera}
-                enableANPR={idx === 0 || (camera.name && camera.name.toLowerCase().includes('anpr')) || (camera.location && camera.location.toLowerCase().includes('entry')) || camera.id === 'cam_gate_1'}
-                onPlateDetected={handlePlateDetected}
+                enableANPR={true}
+                onPlateDetected={(plate, confidence, imageUrl) => {
+                  // If /api/anpr/detect or /api/gate/auto-scan already saved this frame to FTP, pass imageUrl without re-uploading a duplicate
+                  const alreadySaved = typeof imageUrl === 'string' && imageUrl.startsWith('/snapshots/');
+                  handlePlateDetected(plate, confidence, imageUrl, { skipFtpUpload: alreadySaved });
+                }}
                 onRegisterCapture={registerManualCapture}
               />
             ))}
           </div>
         )}
 
-        {/* Detected Plate Display */}
+        {/* Detected Plate Display (Clean Visual Confirmation) */}
         <SimplePlateDisplay
           plateNumber={detectedPlate}
           confidence={detectedConfidence}
-          fileName={gateMeta.fileName}
-          ftpDir={gateMeta.ftpDir}
-          ftpHost={gateMeta.ftpHost}
-          ftpSaved={gateMeta.ftpSaved}
           imageUrl={gateMeta.imageUrl}
-          timestamp={gateMeta.timestamp}
-          source={gateMeta.source}
-          isSyncingFtp={isProcessing}
-          isSavingFtp={isSavingFtp}
-          onSyncFtp={handleSyncFtpNow}
-          onConfirmToFtp={(plate) => handlePlateDetected(plate, 1.0)}
         />
       </div>
     </div>

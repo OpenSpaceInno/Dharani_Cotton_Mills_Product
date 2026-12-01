@@ -1163,43 +1163,64 @@ app.put('/api/anpr/events/:eventId', async (req, res) => {
   }
 });
 
-// Process image for ANPR detection
+// Cooldown map to prevent flooding FTP when a parked vehicle triggers repeated 4s scans
+const recentAnprFtpUploads = new Map();
+function canAutoUploadPlateToFtp(plate, cooldownMs = 15000) {
+  const key = String(plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  if (!key) return false;
+  const last = recentAnprFtpUploads.get(key) || 0;
+  const now = Date.now();
+  if (now - last < cooldownMs) return false;
+  recentAnprFtpUploads.set(key, now);
+  return true;
+}
+
+// Process image for ANPR detection across any camera
 app.post('/api/anpr/detect', upload.single('image'), async (req, res) => {
   try {
     const { camera_id } = req.body;
     const imageData = req.file ? req.file.buffer : req.body.image;
-    
+
     if (!imageData) {
       return res.status(400).json({ error: 'No image provided' });
     }
-    
-    const result = await anprProcessor.detectPlate(imageData, camera_id);
 
-    // If Gate 1 detected a plate, auto-save unnamed_<vehicleno>_<timestamp>.jpg to active Device Config FTP
-    const camKey = String(camera_id || 'cam_gate_1').toLowerCase();
-    const isGateCam = camKey.includes('gate_1') || camKey === 'cam1' || camKey === 'gate' || camKey === 'cam_gate_1';
-    if (result?.success && Array.isArray(result.plates) && result.plates.length > 0 && isGateCam) {
+    const camId = camera_id || 'cam_gate_1';
+    const result = await anprProcessor.detectPlate(imageData, camId);
+
+    // Whenever any camera detects a vehicle plate, save unnamed_<vehicleno>_<timestamp>.jpg to active Device Config FTP
+    if (result?.success && Array.isArray(result.plates) && result.plates.length > 0) {
       const top = result.plates[0];
       try {
         gateVehicleClearedAt = 0;
-        const saved = await ftpAnprWatcher.saveGateDetectionToFtp({
-          vehicleRegNo: top.plate,
-          imageBuffer: Buffer.isBuffer(imageData) ? imageData : null,
-          base64Data: typeof imageData === 'string' ? imageData : '',
-          confidence: top.confidence || 0.95,
-          source: 'Gate 1 ANPR Auto-Capture',
-          cameraId: camera_id || 'cam_gate_1',
-        });
-        latestGateVehicleCache = saved;
-        result.ftpResult = {
-          fileName: saved.fileName,
-          ftpSaved: saved.ftpSaved,
-          ftpDir: saved.ftpDir,
-          ftpHost: saved.ftpHost,
-          imageUrl: saved.imageUrl,
-        };
+        if (canAutoUploadPlateToFtp(top.plate)) {
+          const saved = await ftpAnprWatcher.saveGateDetectionToFtp({
+            vehicleRegNo: top.plate,
+            imageBuffer: Buffer.isBuffer(imageData) ? imageData : null,
+            base64Data: typeof imageData === 'string' ? imageData : '',
+            confidence: top.confidence || 0.92,
+            source: `ANPR Camera (${camId})`,
+            cameraId: camId,
+          });
+          latestGateVehicleCache = saved;
+          result.ftpResult = {
+            fileName: saved.fileName,
+            ftpSaved: saved.ftpSaved,
+            ftpDir: saved.ftpDir,
+            ftpHost: saved.ftpHost,
+            imageUrl: saved.imageUrl,
+          };
+        } else if (latestGateVehicleCache?.vehicleRegNo === top.plate) {
+          result.ftpResult = {
+            fileName: latestGateVehicleCache.fileName,
+            ftpSaved: latestGateVehicleCache.ftpSaved,
+            ftpDir: latestGateVehicleCache.ftpDir,
+            ftpHost: latestGateVehicleCache.ftpHost,
+            imageUrl: latestGateVehicleCache.imageUrl,
+          };
+        }
       } catch (ftpErr) {
-        console.warn('[ANPR Detect] Gate 1 FTP auto-save notice:', ftpErr.message);
+        console.warn(`[ANPR Detect] FTP auto-save notice (${camId}):`, ftpErr.message);
       }
     }
 
@@ -1209,56 +1230,74 @@ app.post('/api/anpr/detect', upload.single('image'), async (req, res) => {
   }
 });
 
-// Server-side Gate 1 auto-scan: captures live FFmpeg frame from Gate 1 camera, runs ANPR, and saves to configured FTP
+// Server-side ANPR auto-scan for any configured camera: captures live FFmpeg frame, runs OCR, and saves to configured FTP
 app.post('/api/gate/auto-scan', async (req, res) => {
   try {
     const requestedCamId = req.body?.cameraId || 'cam_gate_1';
     let target = await resolveCameraStreamTarget(requestedCamId);
-    if (!target) {
+    if (!target && requestedCamId === 'cam_gate_1') {
       target = await resolveCameraStreamTarget('cam1');
     }
     if (!target || !target.rtspUrl) {
-      return res.json({ success: false, detected: false, message: 'Gate 1 camera stream not configured' });
+      return res.json({ success: false, detected: false, message: `Camera ${requestedCamId} stream not configured` });
     }
 
+    const effectiveCamId = target.camera?.device_id || requestedCamId;
     const jpeg = await ffmpegStreamService.captureSnapshotJpeg(target.slug, target.rtspUrl, 4500);
     if (!jpeg || jpeg.length === 0) {
-      return res.json({ success: false, detected: false, message: 'Gate 1 live frame not ready yet' });
+      return res.json({ success: false, detected: false, message: `Camera ${effectiveCamId} live frame not ready yet` });
     }
 
-    const anprRes = await anprProcessor.detectPlate(jpeg, target.camera?.device_id || requestedCamId);
+    const anprRes = await anprProcessor.detectPlate(jpeg, effectiveCamId);
     if (!anprRes?.success || !Array.isArray(anprRes.plates) || anprRes.plates.length === 0) {
       return res.json({
         success: true,
         detected: false,
         engine: anprRes?.engine || 'none',
-        message: 'No license plate visible in current Gate 1 frame',
+        message: 'No license plate visible in current frame',
       });
     }
 
     const top = anprRes.plates[0];
     gateVehicleClearedAt = 0;
-    const saved = await ftpAnprWatcher.saveGateDetectionToFtp({
-      vehicleRegNo: top.plate,
-      imageBuffer: jpeg,
-      confidence: top.confidence || 0.96,
-      source: `Gate 1 ANPR Auto-Scan (${anprRes.engine || 'ocr'})`,
-      cameraId: target.camera?.device_id || requestedCamId,
-    });
-    latestGateVehicleCache = saved;
+
+    if (canAutoUploadPlateToFtp(top.plate)) {
+      const saved = await ftpAnprWatcher.saveGateDetectionToFtp({
+        vehicleRegNo: top.plate,
+        imageBuffer: jpeg,
+        confidence: top.confidence || 0.92,
+        source: `ANPR Auto-Scan (${effectiveCamId} • ${anprRes.engine || 'ocr'})`,
+        cameraId: effectiveCamId,
+      });
+      latestGateVehicleCache = saved;
+
+      return res.json({
+        success: true,
+        detected: true,
+        vehicleRegNo: saved.vehicleRegNo,
+        confidence: saved.confidence,
+        fileName: saved.fileName,
+        ftpSaved: saved.ftpSaved,
+        ftpDir: saved.ftpDir,
+        ftpHost: saved.ftpHost,
+        imageUrl: saved.imageUrl,
+        timestamp: saved.timestamp,
+        matchedVehicle: saved.matchedVehicle,
+      });
+    }
 
     return res.json({
       success: true,
       detected: true,
-      vehicleRegNo: saved.vehicleRegNo,
-      confidence: saved.confidence,
-      fileName: saved.fileName,
-      ftpSaved: saved.ftpSaved,
-      ftpDir: saved.ftpDir,
-      ftpHost: saved.ftpHost,
-      imageUrl: saved.imageUrl,
-      timestamp: saved.timestamp,
-      matchedVehicle: saved.matchedVehicle,
+      vehicleRegNo: top.plate,
+      confidence: top.confidence || 0.92,
+      fileName: latestGateVehicleCache?.fileName || '',
+      ftpSaved: latestGateVehicleCache?.ftpSaved ?? true,
+      ftpDir: latestGateVehicleCache?.ftpDir || '',
+      ftpHost: latestGateVehicleCache?.ftpHost || '',
+      imageUrl: latestGateVehicleCache?.imageUrl || '',
+      timestamp: latestGateVehicleCache?.timestamp || new Date().toISOString(),
+      matchedVehicle: latestGateVehicleCache?.matchedVehicle,
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

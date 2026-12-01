@@ -76,12 +76,9 @@ export function LiveANPRDetector({
     }
   }, [videoElement]);
 
-  // Process frame for ANPR (uses captured frame or server-side FFmpeg Gate 1 snapshot fallback)
+  // Process frame for ANPR across any active camera (uses captured frame or server-side FFmpeg snapshot fallback)
   const processFrame = useCallback(async (isAutoTick = false) => {
     if (!enabled || isProcessing) return;
-
-    const camKey = String(cameraId || '').toLowerCase();
-    const isGate1Cam = camKey.includes('gate_1') || camKey === 'cam1' || camKey === 'cam_gate_1';
 
     let elementReady = false;
     if (videoElement instanceof HTMLVideoElement) {
@@ -111,7 +108,8 @@ export function LiveANPRDetector({
 
           setLastDetection({ plate: detection.plate, confidence: detection.confidence, timestamp: now });
           setDetectionCount(prev => prev + 1);
-          onPlateDetected(detection.plate, detection.confidence, frameData || undefined);
+          const evImg = (result as any)?.ftpResult?.imageUrl || frameData || undefined;
+          onPlateDetected(detection.plate, detection.confidence, evImg);
 
           if (!isAutoTick) {
             toast.success("License Plate Detected!", {
@@ -120,8 +118,8 @@ export function LiveANPRDetector({
           }
           return;
         }
-      } else if (isGate1Cam) {
-        // Server-side FFmpeg snapshot ANPR fallback (works cleanly even on direct RTSP/MJPEG streams)
+      } else {
+        // Server-side FFmpeg snapshot ANPR fallback (works cleanly on direct RTSP/MJPEG streams)
         const scanRes = await api.autoScanGateCamera(cameraId);
         if (scanRes.success && scanRes.detected && scanRes.vehicleRegNo) {
           const now = Date.now();
@@ -147,7 +145,7 @@ export function LiveANPRDetector({
     }
   }, [enabled, isProcessing, videoElement, captureFrame, cameraId, lastDetection, onPlateDetected]);
 
-  // Automatic Gate 1 scanning every 4.5s + manual trigger support
+  // Automatic camera ANPR scanning every 4s for all cameras + manual trigger support
   useEffect(() => {
     if (!enabled) {
       if (processingIntervalRef.current) {
@@ -157,13 +155,9 @@ export function LiveANPRDetector({
       return;
     }
 
-    const camKey = String(cameraId || '').toLowerCase();
-    const isGate1Cam = camKey.includes('gate_1') || camKey === 'cam1' || camKey === 'cam_gate_1';
-    if (!isGate1Cam) return;
-
     processingIntervalRef.current = setInterval(() => {
       processFrame(true);
-    }, 4500);
+    }, 4000);
 
     return () => {
       if (processingIntervalRef.current) {

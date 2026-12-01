@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ftpAnprWatcher from '../ftp-anpr-watcher.js';
+import anprProcessor from '../anpr-processor.js';
 
 test('parseFileName extracts plate & timestamp from unnamed_vehicleno formats', () => {
   const f1 = ftpAnprWatcher.parseFileName('unnamed_TN15MF2815_20261201131500.jpg');
@@ -29,10 +30,26 @@ test('parseFileName extracts plate & timestamp from unnamed_vehicleno formats', 
   assert.equal(f5.timestamp, '2026-11-19 14:14:44');
 });
 
-test('parseFileName ignores blacklisted placeholder filenames', () => {
+test('parseFileName ignores weighbridge tx snapshots and blacklisted placeholder filenames', () => {
+  assert.equal(ftpAnprWatcher.parseFileName('TN87C5888_tx3_cam_gate_3_1796117402289_2.jpg'), null);
   assert.equal(ftpAnprWatcher.parseFileName('unnamed_CAMERA_20261201131500.jpg'), null);
   assert.equal(ftpAnprWatcher.parseFileName('unnamed_UNKNOWN_20261201131500.jpg'), null);
   assert.equal(ftpAnprWatcher.parseFileName('notes.txt'), null);
+});
+
+test('anprProcessor extracts 1-line and 2-line Indian number plates while ignoring OSD timestamps', () => {
+  assert.deepEqual(
+    anprProcessor.extractPlatesFromOcrText('CAMERA 01/12/2026 15:00:02\nTN 15 MF 2815\nLIVE'),
+    ['TN15MF2815']
+  );
+  assert.deepEqual(
+    anprProcessor.extractPlatesFromOcrText('TN 87\nC 5888\nCH1'),
+    ['TN87C5888']
+  );
+  assert.deepEqual(
+    anprProcessor.extractPlatesFromOcrText('2026-12-01 15:10:00\nCAMERA 01'),
+    []
+  );
 });
 
 test('isLocalDirectoryConfig distinguishes local folders from remote FTP servers', () => {

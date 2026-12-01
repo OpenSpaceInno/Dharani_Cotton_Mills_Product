@@ -70,6 +70,7 @@ export function LiveFeedViewer({
   const containerRef = useRef<HTMLDivElement>(null);
   const reconnectTimerRef = useRef<any>(null);
   const frameWatchdogRef = useRef<any>(null);
+  const autoDetectAttemptedAtRef = useRef<number>(0);
   const streamEngineRef = useRef(streamEngine);
   streamEngineRef.current = streamEngine;
 
@@ -293,19 +294,45 @@ export function LiveFeedViewer({
       }
     }
 
+    const runSilentAutoDetect = async () => {
+      if (!cameraIp) return;
+      const now = Date.now();
+      if (now - autoDetectAttemptedAtRef.current < 25000) return;
+      autoDetectAttemptedAtRef.current = now;
+      setIsAutoDetecting(true);
+      try {
+        const res = await api.autoDetectCameraStream({
+          device_id: camera.id,
+          ip: cameraIp,
+          username: rtspConfig?.username || 'admin',
+          password: rtspConfig?.password || '',
+          auto_apply: true
+        });
+        if (res && res.success) {
+          await loadOrCreateRTSPConfig();
+        }
+      } catch (_) {
+        // Silent background auto-detect
+      } finally {
+        setIsAutoDetecting(false);
+      }
+    };
+
     const escalateFallback = () => {
       if (frameWatchdogRef.current) {
         clearTimeout(frameWatchdogRef.current);
         frameWatchdogRef.current = null;
       }
       if (streamEngineRef.current === 'mediamtx') {
-        console.log(`[${camera.id}] Escalating from MediaMTX -> FFmpeg H.264 HLS`);
+        console.log(`[${camera.id}] Auto-detecting RTSP & escalating from MediaMTX -> FFmpeg H.264 HLS`);
+        runSilentAutoDetect();
         setStreamEngine('ffmpeg-hls');
       } else if (streamEngineRef.current === 'ffmpeg-hls') {
         console.log(`[${camera.id}] Escalating from FFmpeg HLS -> Live MJPEG`);
         setStreamEngine('ffmpeg-mjpeg');
       } else {
         setStreamStatus('error');
+        runSilentAutoDetect();
       }
     };
 
@@ -598,6 +625,13 @@ export function LiveFeedViewer({
               onError={() => {
                 if (streamEngineRef.current === 'ffmpeg-mjpeg') {
                   setStreamStatus('error');
+                  if (!reconnectTimerRef.current) {
+                    reconnectTimerRef.current = setTimeout(() => {
+                      reconnectTimerRef.current = null;
+                      setStreamEngine('mediamtx');
+                      setReconnectCount(c => c + 1);
+                    }, 5000);
+                  }
                 }
               }}
             />
@@ -673,144 +707,27 @@ export function LiveFeedViewer({
 
                 <div>
                   <h4 className="text-sm font-semibold tracking-wide text-neutral-100">
-                    {streamStatus === 'connecting' ? 'Negotiating RTSP Live Stream...' : 'Camera Signal Offline'}
+                    {isAutoDetecting
+                      ? 'Auto-Detecting Live Camera Stream...'
+                      : streamStatus === 'connecting'
+                        ? 'Connecting Live Camera Stream...'
+                        : 'Camera Signal Offline'}
                   </h4>
                   <p className="text-xs text-neutral-400 mt-1 font-mono">
-                    {cameraIp ? `IP: ${cameraIp}:554 • Auto-reconnecting live stream...` : 'Waiting for camera configuration...'}
+                    {cameraIp ? `IP: ${cameraIp}:554 • Auto-connecting live stream...` : 'Waiting for camera configuration...'}
                   </p>
                 </div>
-
-                {/* Diagnostic feedback if checked */}
-                {diagResult && (
-                  <div className="p-2.5 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-left space-y-1 font-mono">
-                    <p className="text-neutral-300 font-semibold flex items-center justify-between">
-                      <span>Network Reachability ({diagResult.ip}):</span>
-                      <span className={diagResult.reachable ? "text-emerald-400" : "text-rose-400"}>
-                        {diagResult.reachable ? "ONLINE" : "UNREACHABLE"}
-                      </span>
-                    </p>
-                    <div className="grid grid-cols-3 gap-1 text-[11px] pt-1">
-                      <span className={diagResult.ports['554'] ? "text-emerald-400" : "text-neutral-500"}>
-                        Port 554 (RTSP): {diagResult.ports['554'] ? 'OPEN' : 'CLOSED'}
-                      </span>
-                      <span className={diagResult.ports['80'] ? "text-emerald-400" : "text-neutral-500"}>
-                        Port 80 (Web): {diagResult.ports['80'] ? 'OPEN' : 'CLOSED'}
-                      </span>
-                      <span className={diagResult.ports['8000'] ? "text-emerald-400" : "text-neutral-500"}>
-                        Port 8000: {diagResult.ports['8000'] ? 'OPEN' : 'CLOSED'}
-                      </span>
-                    </div>
-                  </div>
-                )}
               </div>
 
-              {/* Operator Quick Controls */}
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-2 border-t border-neutral-800">
-                <Button
-                  size="sm"
-                  variant="default"
-                  className="h-8 text-xs gap-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 text-white font-medium shadow-sm"
-                  onClick={handleAutoDetect}
-                  disabled={isAutoDetecting}
-                >
-                  <Activity className={`h-3.5 w-3.5 ${isAutoDetecting ? 'animate-spin' : ''}`} />
-                  {isAutoDetecting ? 'Detecting...' : '⚡ Auto-Detect & Connect'}
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${rtspConfig?.streamPath === '/live/ch1' ? 'border-emerald-500 text-emerald-400 bg-emerald-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
-                  onClick={() => handleSwitchStreamPath('/live/ch1')}
-                  title="Switch to low-latency H.264 SubStream"
-                >
-                  ⚡ SubStream (H.264)
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${rtspConfig?.streamPath === '/live/ch0' ? 'border-emerald-500 text-emerald-400 bg-emerald-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
-                  onClick={() => handleSwitchStreamPath('/live/ch0')}
-                  title="Switch to 4K MainStream"
-                >
-                  MainStream (/ch0)
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${streamEngine === 'ffmpeg-hls' ? 'border-sky-500 text-sky-400 bg-sky-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
-                  onClick={() => {
-                    setStreamStatus('connecting');
-                    setStreamEngine('ffmpeg-hls');
-                    setReconnectCount(prev => prev + 1);
-                  }}
-                  title="Transcode via FFmpeg to browser-compatible H.264"
-                >
-                  FFmpeg H.264
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${streamEngine === 'ffmpeg-mjpeg' ? 'border-purple-500 text-purple-400 bg-purple-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
-                  onClick={() => {
-                    setStreamStatus('connecting');
-                    setStreamEngine('ffmpeg-mjpeg');
-                    setMjpegNonce(Date.now());
-                  }}
-                  title="Stream direct FFmpeg MJPEG video"
-                >
-                  MJPEG Live
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-8 text-xs gap-1.5 px-3 border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200"
-                  onClick={handleSwitchToRTSP}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Retry
-                </Button>
-
-                {cameraIp && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-8 text-xs gap-1.5 px-2.5 text-neutral-400 hover:text-white"
-                    onClick={() => window.open(`http://${cameraIp}`, '_blank')}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Open Camera UI
-                  </Button>
-                )}
+              <div className="text-center text-[11px] font-mono text-neutral-500 pt-2 border-t border-neutral-800/80">
+                Automatic RTSP / FFmpeg stream negotiation active
               </div>
             </div>
           )}
 
-          {/* Hover Controls (Fullscreen + Engine Switch) */}
+          {/* Hover Controls (Fullscreen only) */}
           {showControls && (
             <div className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 z-20">
-              {isVideoLive && (
-                <>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="h-7 px-2 text-[10px] font-mono bg-black/75 hover:bg-black text-white"
-                    onClick={() => {
-                      setStreamStatus('connecting');
-                      setStreamEngine(streamEngine === 'ffmpeg-mjpeg' ? 'mediamtx' : 'ffmpeg-mjpeg');
-                      setMjpegNonce(Date.now());
-                      setReconnectCount(prev => prev + 1);
-                    }}
-                    title="Switch between HLS and FFmpeg MJPEG Live"
-                  >
-                    {streamEngine === 'ffmpeg-mjpeg' ? 'Switch HLS' : 'MJPEG'}
-                  </Button>
-                </>
-              )}
               <Button
                 size="icon"
                 variant="secondary"

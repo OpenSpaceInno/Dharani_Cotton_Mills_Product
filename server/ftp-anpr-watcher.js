@@ -277,6 +277,8 @@ class FtpAnprWatcher {
    */
   parseFileName(fileName, fallbackDate = null) {
     if (!fileName || !/\.(jpg|jpeg|png)$/i.test(fileName)) return null;
+    // Ignore weighbridge transaction evidence snapshots (e.g. TN87C5888_tx3_cam_gate_3_...) so they do not override Gate ANPR detections
+    if (/(?:^|_)tx\d+_/i.test(fileName)) return null;
 
     let plate = null;
     let tsInfo = null;
@@ -345,14 +347,6 @@ class FtpAnprWatcher {
       const bhMatch = fileName.match(/\b([0-9]{2}BH[0-9]{4}[A-Z]{1,2})\b/i);
       if (bhMatch) {
         plate = bhMatch[1];
-      }
-    }
-
-    // Pattern 5: Plate with tx prefix: TN15MF2815_tx1_...
-    if (!plate) {
-      const txMatch = fileName.match(/^([A-Z0-9]{4,15})_tx\d+/i);
-      if (txMatch) {
-        plate = txMatch[1];
       }
     }
 
