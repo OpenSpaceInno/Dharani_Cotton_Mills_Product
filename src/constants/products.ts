@@ -16,3 +16,18 @@ export const COTTON_PRODUCTS: string[] = [
 ];
 
 export const ALL_STANDARD_PRODUCTS: string[] = COTTON_PRODUCTS;
+
+export const VEHICLE_TYPES: string[] = [
+  'Lorry',
+  'Container',
+  'Tractor',
+  '4 Wheeler',
+  '3 Wheeler',
+];
+
+export const QUALITY_GRADES: string[] = [
+  'Grade-A',
+  'Grade-B',
+  'Grade-C',
+  'Grade-D',
+];

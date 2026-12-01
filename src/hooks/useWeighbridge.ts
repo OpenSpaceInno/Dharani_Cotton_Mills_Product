@@ -60,6 +60,7 @@ export interface TerminalFormData {
   fatherName?: string;
   deduction?: number;
   vehicleType?: string;
+  quality?: string;
   agent?: string;
 }
 
@@ -95,6 +96,7 @@ const initialForm: TerminalFormData = {
   fatherName: '',
   deduction: 0,
   vehicleType: '',
+  quality: '',
   agent: '',
 };
 
@@ -232,7 +234,8 @@ export const useWeighbridge = () => {
       moisture: session.moisture ?? prev.moisture,
       deduction: session.deduction ?? prev.deduction,
       charges: session.charges ?? prev.charges,
-      vehicleType: session.vehicleType || prev.vehicleType,
+      vehicleType: session.vehicleType || (session as any).vehicle_type || prev.vehicleType,
+      quality: (session as any).quality || prev.quality,
       agent: session.agent || prev.agent,
       village: session.village || prev.village,
       chessNo: session.chessNo || prev.chessNo,
@@ -272,7 +275,8 @@ export const useWeighbridge = () => {
       moisture: session.moisture ?? prev.moisture,
       deduction: session.deduction ?? prev.deduction,
       charges: session.charges ?? prev.charges,
-      vehicleType: session.vehicleType || prev.vehicleType,
+      vehicleType: session.vehicleType || (session as any).vehicle_type || prev.vehicleType,
+      quality: (session as any).quality || prev.quality,
       agent: session.agent || prev.agent,
       village: session.village || prev.village,
       chessNo: session.chessNo || prev.chessNo,
@@ -677,6 +681,8 @@ export const useWeighbridge = () => {
           village: pickText(matched.village, undefined, prev.village),
           mobileNo: pickText(matched.mobileNo, matched.mobile_no, prev.mobileNo),
           product: pickText(matched.product, matched.material, prev.product),
+          vehicleType: pickText(matched.vehicleType, matched.vehicle_type, prev.vehicleType),
+          quality: pickText(matched.quality, undefined, prev.quality),
           rate: pickNum(matched.rate, prev.rate),
           charges: pickNum(matched.charges, prev.charges),
           chessNo: pickText(matched.chessNo, matched.chess_no, prev.chessNo),
@@ -849,6 +855,7 @@ export const useWeighbridge = () => {
       fatherName: '',
       deduction: 0,
       vehicleType: '',
+      quality: '',
       agent: '',
     });
 
@@ -993,7 +1000,8 @@ export const useWeighbridge = () => {
       moisture: targetForm.moisture,
       deduction: targetForm.deduction,
       charges: targetForm.charges,
-      vehicleType: targetForm.vehicleType,
+      vehicleType: targetForm.vehicleType || '',
+      quality: targetForm.quality || '',
       agent: targetForm.agent,
       village: targetForm.village,
       chessNo: targetForm.chessNo,
@@ -1379,7 +1387,8 @@ export const useWeighbridge = () => {
           tareWeight: payload.tareWeight || 0,
           grossWeight: payload.grossWeight || 0,
           deduction: payload.deduction || formData.deduction,
-          vehicleType: payload.vehicleType || formData.vehicleType,
+          vehicleType: payload.vehicleType || formData.vehicleType || '',
+          quality: (payload as any).quality || formData.quality || '',
           agent: payload.agent || formData.agent,
           printOptions: payload.printOptions,
           evidence: evidenceList,
@@ -1418,6 +1427,8 @@ export const useWeighbridge = () => {
               village: payload.village || '',
               mobileNo: payload.mobileNo || '',
               product: payload.product || payload.material || '',
+              vehicleType: payload.vehicleType || '',
+              quality: (payload as any).quality || '',
               bagsBales: payload.bagsBales || '',
               rate: payload.rate || 0,
               chessName: payload.chessName || '',
@@ -1509,7 +1520,8 @@ export const useWeighbridge = () => {
       tareWeight: session.tareWeight || formData.firstWeight || 0,
       grossWeight: session.grossWeight || formData.secondWeight || 0,
       deduction: formData.deduction,
-      vehicleType: formData.vehicleType,
+      vehicleType: formData.vehicleType || '',
+      quality: formData.quality || '',
       agent: formData.agent,
       printOptions: {
         ...session.printOptions,
@@ -1585,7 +1597,8 @@ export const useWeighbridge = () => {
       tareWeight: formData.firstWeight || 0,
       grossWeight: formData.secondWeight || 0,
       deduction: formData.deduction,
-      vehicleType: formData.vehicleType,
+      vehicleType: formData.vehicleType || '',
+      quality: formData.quality || '',
       agent: formData.agent,
       printOptions: {
         printDuplicate: formData.printDuplicate,
@@ -1638,7 +1651,8 @@ export const useWeighbridge = () => {
           moisture: found.moisture || 0,
           deduction: found.deduction || 0,
           charges: found.charges || 0,
-          vehicleType: found.vehicleType || '',
+          vehicleType: found.vehicleType || (found as any).vehicle_type || '',
+          quality: (found as any).quality || '',
           bagsBales: (found as any).bagsBales || '',
           agent: found.agent || '',
           village: (found as any).village || '',

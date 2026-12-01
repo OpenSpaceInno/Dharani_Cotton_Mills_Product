@@ -38,7 +38,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { isAdminRole } from '@/types/auth';
 import { WeighSlip } from '@/types/weighbridge';
 import { api } from '@/lib/api';
-import { COTTON_PRODUCTS } from '@/constants/products';
+import { COTTON_PRODUCTS, VEHICLE_TYPES, QUALITY_GRADES } from '@/constants/products';
 import { formatToDDMMYYYY, formatToHHMMSS, getCurrentDateTimeStamp } from '@/utils/dateTimeFormatters';
 
 export const Weighbridge: React.FC = () => {
@@ -783,6 +783,54 @@ export const Weighbridge: React.FC = () => {
                       </button>
                     </div>
                   )}
+                </div>
+
+                {/* 3b. Vehicle Type Dropdown */}
+                <div className="flex items-center gap-2">
+                  <label className="w-28 font-semibold text-foreground whitespace-nowrap">
+                    Vehicle Type
+                  </label>
+                  <div className="flex-1">
+                    <select
+                      value={formData.vehicleType || ''}
+                      onChange={(e) => updateFormField('vehicleType', e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-background border border-input rounded-md text-foreground font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all cursor-pointer text-xs"
+                    >
+                      <option value="">Select Vehicle Type</option>
+                      {formData.vehicleType && !VEHICLE_TYPES.some((vt) => vt.toLowerCase() === formData.vehicleType?.toLowerCase()) && (
+                        <option value={formData.vehicleType}>{formData.vehicleType}</option>
+                      )}
+                      {VEHICLE_TYPES.map((vt) => (
+                        <option key={vt} value={vt}>
+                          {vt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* 3c. Quality Grade Dropdown */}
+                <div className="flex items-center gap-2">
+                  <label className="w-28 font-semibold text-foreground whitespace-nowrap">
+                    Quality
+                  </label>
+                  <div className="flex-1">
+                    <select
+                      value={formData.quality || ''}
+                      onChange={(e) => updateFormField('quality', e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-background border border-input rounded-md text-foreground font-medium focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all cursor-pointer text-xs"
+                    >
+                      <option value="">Select Quality</option>
+                      {formData.quality && !QUALITY_GRADES.some((q) => q.toLowerCase() === formData.quality?.toLowerCase()) && (
+                        <option value={formData.quality}>{formData.quality}</option>
+                      )}
+                      {QUALITY_GRADES.map((grade) => (
+                        <option key={grade} value={grade}>
+                          {grade}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 {/* 4. Status (Inward vs Outward) */}

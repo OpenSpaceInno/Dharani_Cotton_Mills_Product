@@ -52,6 +52,8 @@ export const WeighmentF5PrintModal: React.FC<WeighmentF5PrintModalProps> = ({
             VehicleNo: activeSlip?.vehicleRegNo || formData?.vehicleRegNo || '',
             PartyName: activeSlip?.partyName || formData?.partyName || '',
             Product: activeSlip?.product || activeSlip?.material || formData?.product || '',
+            VehicleType: activeSlip?.vehicleType || formData?.vehicleType || '',
+            Quality: activeSlip?.quality || formData?.quality || '',
             FTime: formatToHHMMSS(activeSlip?.firstWeightTime || formData?.firstWeightTime || '09:00:00'),
             FWeight: activeSlip?.firstWeight || formData?.firstWeight || 0,
             SDate: activeSlip?.secondWeight || formData?.secondWeight ? formatToDDMMYYYY(activeSlip?.secondWeightDate || formData?.secondWeightDate || activeSlip?.secondWeightTime) : '',

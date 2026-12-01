@@ -286,6 +286,20 @@ export const IndustrialWeighSlipModal: React.FC<IndustrialWeighSlipModalProps> =
             </div>
 
             <div className="flex items-center justify-between border-b border-slate-200/80 pb-[1px]">
+              <span className="text-slate-600 font-medium">Vehicle Type:</span>
+              <span className="font-semibold text-slate-900 text-right truncate max-w-[170px]" title={slip.vehicleType || '-'}>
+                {slip.vehicleType || '-'}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between border-b border-slate-200/80 pb-[1px]">
+              <span className="text-slate-600 font-medium">Quality:</span>
+              <span className="font-semibold text-slate-900 text-right truncate max-w-[170px]" title={slip.quality || '-'}>
+                {slip.quality || '-'}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between border-b border-slate-200/80 pb-[1px]">
               <span className="text-slate-600 font-medium">Status:</span>
               <span className="font-mono font-bold text-[9.5px] print:text-[8px] uppercase px-1.5 py-0 rounded bg-emerald-100 text-emerald-800 border border-emerald-300">
                 {slip.status || 'Inward'}

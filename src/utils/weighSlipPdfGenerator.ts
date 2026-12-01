@@ -396,21 +396,17 @@ async function renderHalfA4SlipBlock(
   });
   curY += 16;
 
-  // 4. Two-column Metadata Box (8 compact rows)
+  // 4. Two-column Metadata Box
   const gridX = margin + 10;
   const gridW = contentWidth - 20;
-  const rowH = 12.5;
-  const gridH = 8 * rowH + 6;
-  doc.rect(gridX, curY, gridW, gridH, [248, 250, 252], [203, 213, 225], 0.6);
-
-  const colW = gridW / 2;
-  const leftX = gridX + 8;
-  const rightX = gridX + colW + 8;
+  const rowH = 11.2;
 
   const leftFields = [
     { label: 'Vehicle No:', val: slip.vehicleNo || slip.vehicleRegNo || '-', isBadge: true },
     { label: 'Party Name:', val: slip.partyName || '-' },
     { label: 'Product:', val: slip.product || slip.material || '-' },
+    { label: 'Vehicle Type:', val: slip.vehicleType || '-' },
+    { label: 'Quality:', val: slip.quality || '-' },
     { label: 'Status:', val: (slip.status || 'Inward').toUpperCase(), isStatus: true },
     { label: 'LocationName:', val: slip.locationName || '-' },
     { label: 'CultivatorName:', val: slip.cultivatorName || '-' },
@@ -429,29 +425,41 @@ async function renderHalfA4SlipBlock(
     { label: 'MobileNo:', val: slip.mobileNo || '-' },
   ];
 
-  for (let i = 0; i < 8; i++) {
+  const totalRows = Math.max(leftFields.length, rightFields.length);
+  const gridH = totalRows * rowH + 6;
+  doc.rect(gridX, curY, gridW, gridH, [248, 250, 252], [203, 213, 225], 0.6);
+
+  const colW = gridW / 2;
+  const leftX = gridX + 8;
+  const rightX = gridX + colW + 8;
+
+  for (let i = 0; i < totalRows; i++) {
     const rowY = curY + 3 + i * rowH;
 
     const lf = leftFields[i];
-    doc.text(lf.label, leftX, rowY + 8.5, { font: '/F2', size: 7, color: [51, 65, 85] });
-    if (lf.isBadge) {
-      doc.rect(leftX + 68, rowY + 1, 88, 10, [15, 23, 42], null);
-      doc.text(lf.val, leftX + 72, rowY + 8.5, { font: '/F4', size: 7.5, color: [255, 255, 255] });
-    } else if (lf.isStatus) {
-      doc.rect(leftX + 68, rowY + 1, 62, 10, [209, 250, 229], [110, 231, 183], 0.4);
-      doc.text(lf.val, leftX + 72, rowY + 8.5, { font: '/F2', size: 6.8, color: [6, 95, 70] });
-    } else {
-      doc.text(lf.val, leftX + 68, rowY + 8.5, { font: '/F1', size: 7, color: [15, 23, 42] });
-    }
-    if (i < 7) {
-      doc.line(leftX, rowY + rowH - 0.5, leftX + colW - 16, rowY + rowH - 0.5, [226, 232, 240], 0.4);
+    if (lf) {
+      doc.text(lf.label, leftX, rowY + 8, { font: '/F2', size: 6.8, color: [51, 65, 85] });
+      if (lf.isBadge) {
+        doc.rect(leftX + 68, rowY + 0.8, 88, 9.5, [15, 23, 42], null);
+        doc.text(lf.val, leftX + 72, rowY + 8, { font: '/F4', size: 7.2, color: [255, 255, 255] });
+      } else if (lf.isStatus) {
+        doc.rect(leftX + 68, rowY + 0.8, 62, 9.5, [209, 250, 229], [110, 231, 183], 0.4);
+        doc.text(lf.val, leftX + 72, rowY + 8, { font: '/F2', size: 6.6, color: [6, 95, 70] });
+      } else {
+        doc.text(lf.val, leftX + 68, rowY + 8, { font: '/F1', size: 6.8, color: [15, 23, 42] });
+      }
+      if (i < leftFields.length - 1) {
+        doc.line(leftX, rowY + rowH - 0.5, leftX + colW - 16, rowY + rowH - 0.5, [226, 232, 240], 0.4);
+      }
     }
 
     const rf = rightFields[i];
-    doc.text(rf.label, rightX, rowY + 8.5, { font: '/F2', size: 7, color: [51, 65, 85] });
-    doc.text(rf.val, rightX + 64, rowY + 8.5, { font: '/F1', size: 7, color: [15, 23, 42] });
-    if (i < 7) {
-      doc.line(rightX, rowY + rowH - 0.5, rightX + colW - 16, rowY + rowH - 0.5, [226, 232, 240], 0.4);
+    if (rf) {
+      doc.text(rf.label, rightX, rowY + 8, { font: '/F2', size: 6.8, color: [51, 65, 85] });
+      doc.text(rf.val, rightX + 64, rowY + 8, { font: '/F1', size: 6.8, color: [15, 23, 42] });
+      if (i < rightFields.length - 1) {
+        doc.line(rightX, rowY + rowH - 0.5, rightX + colW - 16, rowY + rowH - 0.5, [226, 232, 240], 0.4);
+      }
     }
   }
 

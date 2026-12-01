@@ -130,9 +130,17 @@ export const PendingVehiclesDrawer: React.FC<PendingVehiclesDrawerProps> = ({
                       {item.partyName || 'Walk-in Customer'}
                     </div>
 
-                    {item.product && (
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Product: <span className="font-medium text-slate-700 dark:text-slate-300">{item.product}</span>
+                    {(item.product || item.vehicleType || item.quality) && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2">
+                        {item.product && (
+                          <span>Product: <span className="font-medium text-slate-700 dark:text-slate-300">{item.product}</span></span>
+                        )}
+                        {item.vehicleType && (
+                          <span>Type: <span className="font-medium text-slate-700 dark:text-slate-300">{item.vehicleType}</span></span>
+                        )}
+                        {item.quality && (
+                          <span>Quality: <span className="font-medium text-slate-700 dark:text-slate-300">{item.quality}</span></span>
+                        )}
                       </div>
                     )}
                   </div>

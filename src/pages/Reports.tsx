@@ -374,6 +374,8 @@ export default function Reports() {
       "Trip Sequence",
       "Party Name",
       "Material / Commodity",
+      "Vehicle Type",
+      "Quality",
       "Gross Weight (kg)",
       "Tare Weight (kg)",
       "Net Weight (kg)",
@@ -393,6 +395,8 @@ export default function Reports() {
       const tripSeq = meta?.tripSeq || 1;
       const party = r.PartyName || r.party_name || "";
       const prod = r.Product || r.material || "";
+      const vType = r.VehicleType || r.vehicle_type || "";
+      const qual = r.Quality || r.quality || "";
       const gross = Number(r.FWeight ?? r.gross_weight ?? r.first_weight ?? 0);
       const tare = Number(r.SWeight ?? r.tare_weight ?? r.second_weight ?? 0);
       const net = Number(r.NettWeight ?? r.net_weight ?? r.nett_weight ?? Math.abs(gross - tare));
@@ -410,6 +414,8 @@ export default function Reports() {
         `"Trip ${tripSeq} of ${totalVisits}"`,
         `"${party.replace(/"/g, '""')}"`,
         `"${prod.replace(/"/g, '""')}"`,
+        `"${vType.replace(/"/g, '""')}"`,
+        `"${qual.replace(/"/g, '""')}"`,
         gross,
         tare,
         net,
@@ -480,7 +486,8 @@ export default function Reports() {
       netWeight: net,
       charges: Number(r.Charges ?? r.charges ?? r.Amount ?? r.amount ?? 0),
       driverName: r.DriverName || r.driver_name || '',
-      vehicleType: r.VehicleType || r.vehicle_type || 'Truck / 12-Wheeler',
+      vehicleType: r.VehicleType || r.vehicle_type || '',
+      quality: r.Quality || r.quality || '',
       operatorName: r.FWUser || r.operator_name || 'System Operator',
       agent: r.TraderName || r.agent || '',
       destination: r.LocationName || r.destination || 'Plant Yard',
@@ -923,6 +930,8 @@ export default function Reports() {
                       <th className="px-3 py-2.5">Vehicle Reg No & Frequency</th>
                       <th className="px-3 py-2.5">Party / Supplier</th>
                       <th className="px-3 py-2.5">Commodity</th>
+                      <th className="px-3 py-2.5">Vehicle Type</th>
+                      <th className="px-3 py-2.5">Quality</th>
                       <th className="px-3 py-2.5 text-right">Gross (kg)</th>
                       <th className="px-3 py-2.5 text-right">Tare (kg)</th>
                       <th className="px-3 py-2.5 text-right font-bold">Net Wt (kg)</th>
@@ -934,7 +943,7 @@ export default function Reports() {
                   <tbody className="divide-y divide-border">
                     {records.length === 0 ? (
                       <tr>
-                        <td colSpan={11} className="px-4 py-12 text-center text-muted-foreground">
+                        <td colSpan={13} className="px-4 py-12 text-center text-muted-foreground">
                           <Scale className="h-8 w-8 mx-auto mb-2 text-muted-foreground/40" />
                           <p className="font-medium text-foreground text-sm">No weighment records found</p>
                           <p className="text-xs text-muted-foreground mt-0.5">
@@ -953,6 +962,8 @@ export default function Reports() {
 
                         const party = r.PartyName || r.party_name || "—";
                         const prod = r.Product || r.material || "Raw Cotton";
+                        const vType = r.VehicleType || r.vehicle_type || "—";
+                        const qual = r.Quality || r.quality || "—";
                         const gross = Number(r.FWeight ?? r.gross_weight ?? r.first_weight ?? 0);
                         const tare = Number(r.SWeight ?? r.tare_weight ?? r.second_weight ?? 0);
                         const net = Number(r.NettWeight ?? r.net_weight ?? r.nett_weight ?? Math.abs(gross - tare));
@@ -1004,6 +1015,12 @@ export default function Reports() {
                             </td>
                             <td className="px-3 py-2 text-muted-foreground truncate max-w-[130px]" title={prod}>
                               {prod}
+                            </td>
+                            <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">
+                              {vType}
+                            </td>
+                            <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">
+                              {qual}
                             </td>
                             <td className="px-3 py-2 text-right font-mono">
                               {gross.toLocaleString()}
