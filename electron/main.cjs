@@ -263,13 +263,14 @@ async function createWindow() {
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self' data:; " +
-          "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+          "default-src 'self' data: blob:; " +
+          "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; " +
+          "worker-src 'self' blob:; " +
           "style-src 'self' 'unsafe-inline'; " +
           "img-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; " +
-          `connect-src 'self' http://127.0.0.1:${SERVER_PORT} http://localhost:${SERVER_PORT} ws://127.0.0.1:* ws://localhost:*; ` +
+          `connect-src 'self' data: blob: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; ` +
           "font-src 'self' data:; " +
-          "media-src 'self' blob: http://127.0.0.1:* http://localhost:*; " +
+          "media-src 'self' data: blob: http://127.0.0.1:* http://localhost:*; " +
           "object-src 'none'; " +
           "frame-src 'none';"
         ],

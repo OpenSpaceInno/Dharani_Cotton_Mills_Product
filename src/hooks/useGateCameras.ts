@@ -49,7 +49,11 @@ export function useGateCameras() {
           };
         });
 
-        setCameras(fullList);
+        setCameras((prev) => {
+          const prevKey = JSON.stringify(prev.map(p => [p.id, p.name, p.ipAddress, p.direct_url, p.hls_proxy_url, p.port, p.status]));
+          const nextKey = JSON.stringify(fullList.map(p => [p.id, p.name, p.ipAddress, p.direct_url, p.hls_proxy_url, p.port, p.status]));
+          return prevKey === nextKey ? prev : fullList;
+        });
       } else {
         setCameras([]);
       }

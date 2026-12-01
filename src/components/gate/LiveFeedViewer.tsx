@@ -49,6 +49,8 @@ export function LiveFeedViewer({
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
   const [streamStatus, setStreamStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('connecting');
+  const [streamEngine, setStreamEngine] = useState<'mediamtx' | 'ffmpeg-hls' | 'ffmpeg-mjpeg'>('mediamtx');
+  const [mjpegNonce, setMjpegNonce] = useState(0);
   const [reconnectCount, setReconnectCount] = useState(0);
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
   const [isAutoDetecting, setIsAutoDetecting] = useState(false);
@@ -63,9 +65,13 @@ export function LiveFeedViewer({
   } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const reconnectTimerRef = useRef<any>(null);
+  const frameWatchdogRef = useRef<any>(null);
+  const streamEngineRef = useRef(streamEngine);
+  streamEngineRef.current = streamEngine;
 
   const cameraIp = camera.ip_address || camera.ipAddress || (camera as any).ip || '';
   const laneType = camera.location?.toLowerCase().includes('exit') ? 'exit' : 'entry';
@@ -203,6 +209,7 @@ export function LiveFeedViewer({
       });
 
       await loadOrCreateRTSPConfig();
+      setStreamEngine('mediamtx');
       setReconnectCount(prev => prev + 1);
       toast.success(`Active stream changed to ${cleanPath}`);
     } catch (err: any) {
@@ -210,8 +217,43 @@ export function LiveFeedViewer({
     }
   }, [camera.id, cameraIp, rtspConfig?.username, rtspConfig?.password, loadOrCreateRTSPConfig]);
 
-  // Connect HLS Stream (with resilient auto-reconnect without refresh)
-  const connectHlsStream = useCallback(() => {
+  // Connect Stream across engines: MediaMTX HLS -> FFmpeg H.264 HLS -> FFmpeg MJPEG
+  const connectHlsStream = useCallback(async () => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (frameWatchdogRef.current) {
+      clearTimeout(frameWatchdogRef.current);
+      frameWatchdogRef.current = null;
+    }
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.destroy();
+      } catch (_) {}
+      hlsRef.current = null;
+    }
+
+    const activeEngine = streamEngineRef.current;
+
+    if (activeEngine === 'ffmpeg-mjpeg') {
+      setStreamStatus('connecting');
+      setMjpegNonce(Date.now());
+      // Watchdog if MJPEG image doesn't render within 7s
+      frameWatchdogRef.current = setTimeout(() => {
+        const img = imgRef.current;
+        if (!img || !img.complete || img.naturalWidth === 0) {
+          console.warn(`[${camera.id}] MJPEG stream timed out, retrying...`);
+          setStreamStatus('error');
+          reconnectTimerRef.current = setTimeout(() => {
+            setStreamEngine('mediamtx');
+            setReconnectCount(c => c + 1);
+          }, 5000);
+        }
+      }, 7000);
+      return;
+    }
+
     if (!rtspConfig?.hlsProxyUrl || !videoRef.current) return;
 
     const video = videoRef.current;
@@ -224,19 +266,48 @@ export function LiveFeedViewer({
     video.setAttribute('playsinline', '');
     video.playsInline = true;
 
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-
-    if (hlsRef.current) {
-      try {
-        hlsRef.current.destroy();
-      } catch (_) {}
-      hlsRef.current = null;
-    }
-
     setStreamStatus(prev => prev === 'connected' ? prev : 'connecting');
+
+    let targetUrl = rtspConfig.hlsProxyUrl;
+    if (activeEngine === 'ffmpeg-hls') {
+      try {
+        const res = await api.startFfmpegHls(camera.id);
+        if (!res.available) {
+          console.warn(`[${camera.id}] FFmpeg not available on server, falling back to MediaMTX`);
+          setStreamStatus('error');
+          reconnectTimerRef.current = setTimeout(() => {
+            setStreamEngine('mediamtx');
+            setReconnectCount(c => c + 1);
+          }, 5000);
+          return;
+        }
+        if (!res.hlsUrl) {
+          setStreamEngine('ffmpeg-mjpeg');
+          return;
+        }
+        targetUrl = res.hlsUrl;
+      } catch (err) {
+        console.warn(`[${camera.id}] FFmpeg HLS start error, switching to MJPEG...`);
+        setStreamEngine('ffmpeg-mjpeg');
+        return;
+      }
+    }
+
+    const escalateFallback = () => {
+      if (frameWatchdogRef.current) {
+        clearTimeout(frameWatchdogRef.current);
+        frameWatchdogRef.current = null;
+      }
+      if (streamEngineRef.current === 'mediamtx') {
+        console.log(`[${camera.id}] Escalating from MediaMTX -> FFmpeg H.264 HLS`);
+        setStreamEngine('ffmpeg-hls');
+      } else if (streamEngineRef.current === 'ffmpeg-hls') {
+        console.log(`[${camera.id}] Escalating from FFmpeg HLS -> Live MJPEG`);
+        setStreamEngine('ffmpeg-mjpeg');
+      } else {
+        setStreamStatus('error');
+      }
+    };
 
     const scheduleReconnect = (delayMs = 5000) => {
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
@@ -245,16 +316,14 @@ export function LiveFeedViewer({
       }, delayMs);
     };
 
-    const targetUrl = rtspConfig.hlsProxyUrl;
-
     if (Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 30,
+        enableWorker: false,
+        lowLatencyMode: activeEngine === 'mediamtx',
+        backBufferLength: 20,
         manifestLoadingTimeOut: 6000,
-        manifestLoadingMaxRetry: 5,
-        manifestLoadingRetryDelay: 1500,
+        manifestLoadingMaxRetry: 3,
+        manifestLoadingRetryDelay: 1000,
         levelLoadingTimeOut: 6000,
         fragLoadingTimeOut: 6000,
       });
@@ -263,37 +332,46 @@ export function LiveFeedViewer({
       hls.loadSource(targetUrl);
       hls.attachMedia(video);
 
+      const markLiveIfFramesPresent = () => {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          if (frameWatchdogRef.current) {
+            clearTimeout(frameWatchdogRef.current);
+            frameWatchdogRef.current = null;
+          }
+          setStreamStatus('connected');
+        }
+      };
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        console.log(`[${camera.id}] ✅ HLS manifest parsed successfully`);
-        setStreamStatus('connected');
+        console.log(`[${camera.id}] ✅ HLS manifest parsed (${activeEngine})`);
         video.muted = true;
         video.play().catch(e => console.warn('Autoplay error:', e));
+        markLiveIfFramesPresent();
       });
 
       hls.on(Hls.Events.FRAG_LOADED, () => {
-        setStreamStatus('connected');
+        markLiveIfFramesPresent();
       });
 
-      video.onplaying = () => {
-        setStreamStatus('connected');
-      };
-
-      video.onloadeddata = () => {
-        setStreamStatus('connected');
-      };
-
+      video.onplaying = markLiveIfFramesPresent;
+      video.onloadeddata = markLiveIfFramesPresent;
       video.oncanplay = () => {
         video.play().catch(() => {});
-        setStreamStatus('connected');
+        markLiveIfFramesPresent();
       };
+
+      // Watchdog: if no real decoded video frames appear (e.g. H.265 black screen or stalled gateway), escalate to FFmpeg
+      frameWatchdogRef.current = setTimeout(() => {
+        if (video.videoWidth === 0 || video.readyState < 2) {
+          console.warn(`[${camera.id}] No decoded video frames on ${activeEngine} after timeout, escalating...`);
+          escalateFallback();
+        }
+      }, activeEngine === 'mediamtx' ? 4500 : 7500);
 
       video.onerror = () => {
         const err = video.error;
         console.warn(`[${camera.id}] HTML5 Video error:`, err?.code, err?.message);
-        if ((err?.code === 3 || err?.code === 4) && rtspConfig?.streamPath !== '/live/ch1') {
-          toast.warning('Video codec incompatible with display. Switching to SubStream (H.264)...');
-          handleSwitchStreamPath('/live/ch1');
-        }
+        escalateFallback();
       };
 
       let networkRetryCount = 0;
@@ -303,28 +381,26 @@ export function LiveFeedViewer({
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
               networkRetryCount++;
-              if (networkRetryCount <= 3) {
-                console.warn(`[${camera.id}] HLS network error (${data.details}), retry ${networkRetryCount}/3...`);
+              if (networkRetryCount <= 2) {
+                console.warn(`[${camera.id}] HLS network error (${data.details}), retry ${networkRetryCount}/2...`);
                 hls.startLoad();
               } else {
-                console.warn(`[${camera.id}] HLS stream offline or invalid path (${data.details})`);
-                setStreamStatus('error');
-                scheduleReconnect(5000);
+                console.warn(`[${camera.id}] HLS network error on ${activeEngine} (${data.details}), escalating...`);
+                escalateFallback();
               }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
               mediaErrorCount++;
               console.warn(`[${camera.id}] HLS media error (${data.details}), recovering (${mediaErrorCount})...`);
-              hls.recoverMediaError();
-              if (mediaErrorCount >= 2 && rtspConfig?.streamPath !== '/live/ch1') {
-                console.warn(`[${camera.id}] Persistent media error (possible H.265 stream). Switching to SubStream /live/ch1...`);
-                handleSwitchStreamPath('/live/ch1');
+              if (mediaErrorCount <= 1) {
+                hls.recoverMediaError();
+              } else {
+                escalateFallback();
               }
               break;
             default:
-              console.warn(`[${camera.id}] Fatal HLS stream error (${data.details}), retrying...`);
-              setStreamStatus('error');
-              scheduleReconnect(4000);
+              console.warn(`[${camera.id}] Fatal HLS stream error (${data.details}), escalating...`);
+              escalateFallback();
               break;
           }
         }
@@ -340,7 +416,7 @@ export function LiveFeedViewer({
         scheduleReconnect(5000);
       });
     }
-  }, [rtspConfig?.hlsProxyUrl, camera.id, handleSwitchStreamPath, rtspConfig?.streamPath]);
+  }, [rtspConfig?.hlsProxyUrl, camera.id, streamEngine]);
 
   useEffect(() => {
     connectHlsStream();
@@ -349,6 +425,10 @@ export function LiveFeedViewer({
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
       }
+      if (frameWatchdogRef.current) {
+        clearTimeout(frameWatchdogRef.current);
+        frameWatchdogRef.current = null;
+      }
       if (hlsRef.current) {
         try {
           hlsRef.current.destroy();
@@ -356,13 +436,13 @@ export function LiveFeedViewer({
         hlsRef.current = null;
       }
     };
-  }, [rtspConfig?.hlsProxyUrl, reconnectCount, connectHlsStream]);
+  }, [rtspConfig?.hlsProxyUrl, streamEngine, reconnectCount, connectHlsStream]);
 
-  // Switch back to Physical RTSP stream
+  // Switch back to Physical RTSP stream (restarts auto-escalation from MediaMTX -> FFmpeg)
   const handleSwitchToRTSP = () => {
     setStreamStatus('connecting');
+    setStreamEngine('mediamtx');
     setReconnectCount(prev => prev + 1);
-    connectHlsStream();
     toast.info(`Connecting to Physical RTSP stream at ${cameraIp}...`);
   };
 
@@ -470,12 +550,12 @@ export function LiveFeedViewer({
             {streamStatus === 'connected' ? (
               <Badge className="bg-emerald-500/20 text-emerald-400 border-emerald-500/30 gap-1 font-mono">
                 <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                RTSP LIVE
+                {streamEngine === 'ffmpeg-mjpeg' ? 'MJPEG LIVE' : (streamEngine === 'ffmpeg-hls' ? 'FFMPEG H.264 LIVE' : 'RTSP LIVE')}
               </Badge>
             ) : streamStatus === 'connecting' ? (
               <Badge variant="outline" className="border-amber-500/30 text-amber-400 gap-1 font-mono">
                 <RefreshCw className="h-3 w-3 animate-spin text-amber-400" />
-                CONNECTING
+                {streamEngine === 'ffmpeg-hls' ? 'TRANSCODING H.264' : (streamEngine === 'ffmpeg-mjpeg' ? 'CONNECTING MJPEG' : 'CONNECTING')}
               </Badge>
             ) : (
               <Badge variant="outline" className="border-rose-500/30 text-rose-400 gap-1 font-mono">
@@ -489,15 +569,39 @@ export function LiveFeedViewer({
 
       <CardContent className="p-0 flex-1 flex flex-col justify-between bg-black">
         <div ref={containerRef} className="aspect-video bg-neutral-950 relative group overflow-hidden flex items-center justify-center">
-          {/* Main Video Element */}
-          <video
-            ref={videoRef}
-            className={`w-full h-full object-contain bg-black ${isVideoLive ? 'block' : 'hidden'}`}
-            autoPlay
-            muted
-            playsInline
-            controls={false}
-          />
+          {/* Main Video Element (MediaMTX HLS or FFmpeg H.264 HLS) */}
+          {streamEngine !== 'ffmpeg-mjpeg' && (
+            <video
+              ref={videoRef}
+              className={`w-full h-full object-contain bg-black ${isVideoLive ? 'block' : 'hidden'}`}
+              autoPlay
+              muted
+              playsInline
+              controls={false}
+            />
+          )}
+
+          {/* Direct FFmpeg Live MJPEG Element (universal fallback for H.265 / any camera codec) */}
+          {streamEngine === 'ffmpeg-mjpeg' && (
+            <img
+              ref={imgRef}
+              src={`/api/cameras/${encodeURIComponent(camera.id)}/mjpeg?t=${mjpegNonce}`}
+              alt={`${camera.name} Live Stream`}
+              className={`w-full h-full object-contain bg-black ${isVideoLive ? 'block' : 'hidden'}`}
+              onLoad={() => {
+                if (frameWatchdogRef.current) {
+                  clearTimeout(frameWatchdogRef.current);
+                  frameWatchdogRef.current = null;
+                }
+                setStreamStatus('connected');
+              }}
+              onError={() => {
+                if (streamEngineRef.current === 'ffmpeg-mjpeg') {
+                  setStreamStatus('error');
+                }
+              }}
+            />
+          )}
 
           {/* Connected Live HUD */}
           {isVideoLive && (
@@ -510,7 +614,11 @@ export function LiveFeedViewer({
                 <span>LIVE</span>
                 <span>•</span>
                 <span className="text-[10px] bg-emerald-950/80 text-emerald-300 px-1.5 py-0.5 rounded border border-emerald-500/30">
-                  {rtspConfig?.streamPath === '/live/ch1' ? 'SubStream (H.264)' : (rtspConfig?.streamPath || 'RTSP')}
+                  {streamEngine === 'ffmpeg-mjpeg'
+                    ? 'FFmpeg MJPEG'
+                    : streamEngine === 'ffmpeg-hls'
+                      ? 'FFmpeg H.264'
+                      : (rtspConfig?.streamPath === '/live/ch1' ? 'SubStream (H.264)' : (rtspConfig?.streamPath || 'RTSP'))}
                 </span>
                 <span>•</span>
                 <span>{currentTime}</span>
@@ -520,7 +628,7 @@ export function LiveFeedViewer({
               {enableANPR && onPlateDetected && (
                 <LiveANPRDetector
                   cameraId={camera.id}
-                  videoElement={videoRef.current}
+                  videoElement={streamEngine === 'ffmpeg-mjpeg' ? imgRef.current : videoRef.current}
                   onPlateDetected={onPlateDetected}
                   enabled={isVideoLive}
                   onRegisterCapture={onRegisterCapture}
@@ -632,6 +740,34 @@ export function LiveFeedViewer({
                 <Button
                   size="sm"
                   variant="outline"
+                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${streamEngine === 'ffmpeg-hls' ? 'border-sky-500 text-sky-400 bg-sky-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
+                  onClick={() => {
+                    setStreamStatus('connecting');
+                    setStreamEngine('ffmpeg-hls');
+                    setReconnectCount(prev => prev + 1);
+                  }}
+                  title="Transcode via FFmpeg to browser-compatible H.264"
+                >
+                  FFmpeg H.264
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className={`h-8 text-xs gap-1.5 px-3 font-mono ${streamEngine === 'ffmpeg-mjpeg' ? 'border-purple-500 text-purple-400 bg-purple-500/10' : 'border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200'}`}
+                  onClick={() => {
+                    setStreamStatus('connecting');
+                    setStreamEngine('ffmpeg-mjpeg');
+                    setMjpegNonce(Date.now());
+                  }}
+                  title="Stream direct FFmpeg MJPEG video"
+                >
+                  MJPEG Live
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="outline"
                   className="h-8 text-xs gap-1.5 px-3 border-neutral-700 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-200"
                   onClick={handleSwitchToRTSP}
                 >
@@ -654,9 +790,27 @@ export function LiveFeedViewer({
             </div>
           )}
 
-          {/* Fullscreen Button */}
+          {/* Hover Controls (Fullscreen + Engine Switch) */}
           {showControls && (
             <div className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 z-20">
+              {isVideoLive && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2 text-[10px] font-mono bg-black/75 hover:bg-black text-white"
+                    onClick={() => {
+                      setStreamStatus('connecting');
+                      setStreamEngine(streamEngine === 'ffmpeg-mjpeg' ? 'mediamtx' : 'ffmpeg-mjpeg');
+                      setMjpegNonce(Date.now());
+                      setReconnectCount(prev => prev + 1);
+                    }}
+                    title="Switch between HLS and FFmpeg MJPEG Live"
+                  >
+                    {streamEngine === 'ffmpeg-mjpeg' ? 'Switch HLS' : 'MJPEG'}
+                  </Button>
+                </>
+              )}
               <Button
                 size="icon"
                 variant="secondary"

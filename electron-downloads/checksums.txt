@@ -1,1 +1,1 @@
-670713d210d9949398a7f2b342a235413bb309aff5ef7d90a6a8238c20db6215 *Dharani-Weighbridge-Setup-1.0.9-x64.exe
+37640bb4b33399a39ae73ee6a95f2be6d5c3ae643b207a14c202f99990291a61 *Dharani-Weighbridge-Setup-1.1.0-x64.exe

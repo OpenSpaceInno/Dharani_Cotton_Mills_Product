@@ -202,8 +202,27 @@ class ApiClient {
       gateway_port: number;
       api_online: boolean;
       paths: any[];
+      ffmpeg?: {
+        available: boolean;
+        binaryPath: string | null;
+        hlsStreams: any[];
+        mjpegStreams: any[];
+      };
       recent_logs: string;
     }>('/cameras/stream-status');
+  }
+
+  async startFfmpegHls(deviceId: string) {
+    return this.request<{
+      success: boolean;
+      available: boolean;
+      started?: boolean;
+      slug: string;
+      hlsUrl: string;
+      error?: string;
+    }>(`/cameras/${encodeURIComponent(deviceId)}/ffmpeg-hls`, {
+      method: 'POST',
+    });
   }
 
   // RTSP configuration

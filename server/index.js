@@ -11,6 +11,7 @@ import { pool, testConnection, initializeDatabase, recordSyncTombstone } from '.
 import anprProcessor from './anpr-processor.js';
 import ftpAnprWatcher from './ftp-anpr-watcher.js';
 import cloudSyncService from './cloud-sync-service.js';
+import ffmpegStreamService, { encodeRtspCredentials } from './ffmpeg-stream-service.js';
 import syncRouter from './routes/sync.js';
 import multer from 'multer';
 import net from 'net';
@@ -114,12 +115,98 @@ app.use('/hls', (req, res) => {
     res.writeHead(proxyRes.statusCode, proxyRes.headers);
     proxyRes.pipe(res, { end: true });
   });
+  proxyReq.setTimeout(8000, () => {
+    proxyReq.destroy(new Error('MediaMTX proxy timeout'));
+  });
   proxyReq.on('error', (err) => {
     if (!res.headersSent) {
       res.status(502).json({ error: 'MediaMTX stream gateway offline', detail: err.message });
     }
   });
+  req.on('close', () => {
+    if (!proxyReq.destroyed) proxyReq.destroy();
+  });
   req.pipe(proxyReq, { end: true });
+});
+
+// Helper: Resolve camera slug & encoded RTSP URL by deviceId or slug (cam1, cam2, cam3...)
+async function resolveCameraStreamTarget(idOrSlug) {
+  const [cameras] = await pool.query(`
+    SELECT c.*, 
+           r.direct_url, 
+           r.url AS rtsp_url, 
+           r.username AS rtsp_username,
+           r.password AS rtsp_password,
+           r.port AS rtsp_port,
+           r.stream_path,
+           r.hls_proxy_url
+    FROM camera_devices c
+    LEFT JOIN device_rtsp_config r ON (c.device_id = r.device_id OR c.id = r.device_id)
+    ORDER BY c.created_at
+  `);
+
+  const target = String(idOrSlug || '').trim().toLowerCase();
+  let matched = cameras.find((c) =>
+    String(c.device_id || '').toLowerCase() === target ||
+    String(c.id || '').toLowerCase() === target ||
+    getCameraSlug(c.device_id, c.name).toLowerCase() === target
+  );
+
+  if (!matched && /^cam(\d+)$/.test(target)) {
+    const idx = parseInt(target.replace('cam', ''), 10) - 1;
+    if (idx >= 0 && idx < cameras.length) {
+      matched = cameras[idx];
+    }
+  }
+  if (!matched) return null;
+
+  const slug = getCameraSlug(matched.device_id, matched.name);
+  const cleanCamIp = (matched.ip_address || '').includes('@')
+    ? matched.ip_address.split('@').pop().trim()
+    : (matched.ip_address || '').trim();
+  const rawRtsp = matched.direct_url || matched.rtsp_url || '';
+  const rtspUrl = encodeRtspCredentials(
+    rawRtsp,
+    matched.rtsp_username || 'admin',
+    matched.rtsp_password || '',
+    cleanCamIp,
+    matched.rtsp_port || 554,
+    matched.stream_path || '/live/ch1'
+  );
+
+  return { camera: matched, slug, rtspUrl };
+}
+
+// Serve FFmpeg transcoded H.264 Baseline HLS segments (/hls-ffmpeg/:slug/index.m3u8)
+app.get('/hls-ffmpeg/:slug/:file', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+
+  const slug = String(req.params.slug || 'cam1').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = path.basename(String(req.params.file || 'index.m3u8'));
+  const filePath = path.join(ffmpegStreamService.getHlsDir(slug), fileName);
+
+  if (fileName === 'index.m3u8' && !fs.existsSync(filePath)) {
+    try {
+      const target = await resolveCameraStreamTarget(slug);
+      if (target && target.rtspUrl) {
+        ffmpegStreamService.startHlsStream(slug, target.rtspUrl);
+        await ffmpegStreamService.waitForHlsManifest(slug, 4500);
+      }
+    } catch {}
+  }
+
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'FFmpeg HLS segment not ready yet' });
+  }
+
+  if (fileName.endsWith('.m3u8')) {
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+  } else if (fileName.endsWith('.ts')) {
+    res.setHeader('Content-Type', 'video/mp2t');
+  }
+  res.sendFile(filePath);
 });
 
 // Health check endpoint (verifies database connectivity for container & CI healthchecks)
@@ -485,6 +572,8 @@ app.post('/api/cameras/auto-detect', async (req, res) => {
         WHERE device_id = ? OR id = ?
       `, [cleanIp, device_id, device_id]);
 
+      ffmpegStreamService.stopHlsStream(slug);
+      ffmpegStreamService.stopMjpegWorker(slug);
       await syncMediaMtxConfig().catch(() => {});
       restartMediaMtx();
     }
@@ -527,8 +616,65 @@ app.get('/api/cameras/stream-status', async (req, res) => {
       gateway_port: 8888,
       api_online: Boolean(apiData),
       paths: apiData?.items || [],
+      ffmpeg: ffmpegStreamService.getStatus(),
       recent_logs: logSnippet,
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Start FFmpeg H.264 Baseline HLS transcoding for a camera (fixes H.265/HEVC & incompatible CCTV audio)
+app.post('/api/cameras/:deviceId/ffmpeg-hls', async (req, res) => {
+  try {
+    const target = await resolveCameraStreamTarget(req.params.deviceId);
+    if (!target || !target.rtspUrl) {
+      return res.status(404).json({ success: false, error: 'Camera or RTSP URL not found' });
+    }
+    const result = ffmpegStreamService.startHlsStream(target.slug, target.rtspUrl);
+    if (result.started) {
+      await ffmpegStreamService.waitForHlsManifest(target.slug, 4500);
+    }
+    res.json({
+      success: Boolean(result.started),
+      slug: target.slug,
+      hlsUrl: `/hls-ffmpeg/${target.slug}/index.m3u8`,
+      ...result,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Live FFmpeg MJPEG HTTP stream (universal <img> fallback with zero codec/MSE restrictions)
+app.get('/api/cameras/:deviceId/mjpeg', async (req, res) => {
+  try {
+    const target = await resolveCameraStreamTarget(req.params.deviceId);
+    if (!target || !target.rtspUrl) {
+      return res.status(404).json({ error: 'Camera or RTSP URL not found' });
+    }
+    ffmpegStreamService.subscribeMjpeg(target.slug, target.rtspUrl, req, res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+});
+
+// Instant single JPEG snapshot from camera via FFmpeg
+app.get('/api/cameras/:deviceId/snapshot.jpg', async (req, res) => {
+  try {
+    const target = await resolveCameraStreamTarget(req.params.deviceId);
+    if (!target || !target.rtspUrl) {
+      return res.status(404).json({ error: 'Camera or RTSP URL not found' });
+    }
+    const jpeg = await ffmpegStreamService.captureSnapshotJpeg(target.slug, target.rtspUrl);
+    if (!jpeg) {
+      return res.status(503).json({ error: 'Could not capture snapshot frame from camera' });
+    }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.send(jpeg);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -677,6 +823,8 @@ app.put('/api/cameras/:deviceId', async (req, res) => {
       `, [newDeviceId, cleanIp]);
     }
 
+    ffmpegStreamService.stopHlsStream(slug);
+    ffmpegStreamService.stopMjpegWorker(slug);
     await syncMediaMtxConfig().catch(() => {});
     restartMediaMtx();
 
@@ -789,6 +937,9 @@ app.post('/api/rtsp-config', async (req, res) => {
       `, [device_id, detectedIp]);
     }
     
+    const activeSlug = getCameraSlug(device_id);
+    ffmpegStreamService.stopHlsStream(activeSlug);
+    ffmpegStreamService.stopMjpegWorker(activeSlug);
     await syncMediaMtxConfig().catch(() => {});
     restartMediaMtx();
     res.json({ success: true, device_id, hls_proxy_url });
@@ -5499,6 +5650,8 @@ async function syncMediaMtxConfig() {
     const prePaths = baseYml.substring(0, pathsIdx + pathsMarker.length);
 
     let pathsYaml = '\n';
+    const usedAliases = new Set();
+
     cameras.forEach((cam, idx) => {
       let rtsp = cam.direct_url || cam.rtsp_url || '';
       const cleanCamIp = (cam.ip_address || '').includes('@') ? cam.ip_address.split('@').pop().trim() : (cam.ip_address || '').trim();
@@ -5508,24 +5661,28 @@ async function syncMediaMtxConfig() {
           const u = cam.rtsp_username || 'admin';
           const p = cam.rtsp_password || 'Password@123';
           const port = cam.rtsp_port || 554;
-          const stream = cam.stream_path || '/Streaming/Channels/102';
+          const stream = cam.stream_path || '/live/ch1';
           const cleanStream = stream.startsWith('/') ? stream : `/${stream}`;
           rtsp = `rtsp://${u}:${p}@${cleanCamIp}:${port}${cleanStream}`;
         }
       }
       if (!rtsp) return;
 
+      const safeRtsp = encodeRtspCredentials(rtsp);
       const slug = getCameraSlug(cam.device_id, cam.name);
-      const pathAliases = [`cam${idx + 1}`];
-      if (slug && !pathAliases.includes(slug)) {
-        pathAliases.push(slug);
-      }
-      if (cam.device_id && !pathAliases.includes(cam.device_id)) {
-        pathAliases.push(cam.device_id);
+      const candidates = [slug, `cam${idx + 1}`, cam.device_id].filter(Boolean);
+      const uniqueAliases = [];
+      for (const alias of candidates) {
+        if (!usedAliases.has(alias)) {
+          usedAliases.add(alias);
+          uniqueAliases.push(alias);
+        }
       }
 
-      pathAliases.forEach(alias => {
-        pathsYaml += `  ${alias}:\n    source: ${rtsp}\n    sourceProtocol: tcp\n    sourceOnDemand: no\n\n`;
+      uniqueAliases.forEach((alias, aliasIdx) => {
+        // Keep only primary slug always-on to prevent duplicate concurrent RTSP pulls on the camera
+        const onDemand = aliasIdx === 0 ? 'no' : 'yes';
+        pathsYaml += `  ${alias}:\n    source: ${safeRtsp}\n    sourceProtocol: tcp\n    sourceOnDemand: ${onDemand}\n\n`;
       });
     });
 
@@ -5659,3 +5816,10 @@ async function startServer() {
 }
 
 startServer();
+
+process.on('SIGINT', () => {
+  ffmpegStreamService.stopAll();
+});
+process.on('SIGTERM', () => {
+  ffmpegStreamService.stopAll();
+});

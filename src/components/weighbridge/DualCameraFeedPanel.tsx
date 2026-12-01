@@ -255,13 +255,23 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
     1: 'connecting',
     2: 'connecting',
   });
+  const [streamEngines, setStreamEngines] = useState<Record<number, 'mediamtx' | 'ffmpeg-hls' | 'ffmpeg-mjpeg'>>({
+    0: 'mediamtx',
+    1: 'mediamtx',
+    2: 'mediamtx',
+  });
+  const [mjpegNonces, setMjpegNonces] = useState<Record<number, number>>({});
 
   const [activePreview, setActivePreview] = useState<string | null>(null);
 
-  // Video refs for all configured cameras
+  // Video & MJPEG refs for all configured cameras
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
+  const imgRefs = useRef<(HTMLImageElement | null)[]>([]);
   const hlsInstances = useRef<(Hls | null)[]>([]);
   const reconnectTimers = useRef<(any)[]>([]);
+  const frameWatchdogs = useRef<(any)[]>([]);
+  const streamEnginesRef = useRef(streamEngines);
+  streamEnginesRef.current = streamEngines;
   const camerasRef = useRef(cameras);
   camerasRef.current = cameras;
 
@@ -274,25 +284,66 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
     companyName,
   });
 
-  // Connect HLS stream for a given camera index
-  const initHls = useCallback((index: number, urlOverride?: string) => {
-    const video = videoRefs.current[index];
-    if (!video) return;
-
-    if (video.srcObject) {
-      video.srcObject = null;
-    }
-
+  // Connect stream for a given camera index (MediaMTX -> FFmpeg H.264 HLS -> FFmpeg MJPEG)
+  const initHls = useCallback(async (index: number, urlOverride?: string, engineOverride?: 'mediamtx' | 'ffmpeg-hls' | 'ffmpeg-mjpeg') => {
     if (reconnectTimers.current[index]) {
       clearTimeout(reconnectTimers.current[index]);
       reconnectTimers.current[index] = null;
     }
-
+    if (frameWatchdogs.current[index]) {
+      clearTimeout(frameWatchdogs.current[index]);
+      frameWatchdogs.current[index] = null;
+    }
     if (hlsInstances.current[index]) {
       try {
         hlsInstances.current[index]?.destroy();
       } catch (e) {}
       hlsInstances.current[index] = null;
+    }
+
+    const activeEngine = engineOverride || streamEnginesRef.current[index] || 'mediamtx';
+    const camId = camerasRef.current[index]?.id || `cam${index + 1}`;
+    const defaultSlug = index === 0 ? 'cam1' : (index === 1 ? 'cam2' : 'cam3');
+    const streamUrl = urlOverride || camerasRef.current[index]?.hlsUrl || `/hls/${defaultSlug}/index.m3u8`;
+
+    const escalateFallback = () => {
+      if (frameWatchdogs.current[index]) {
+        clearTimeout(frameWatchdogs.current[index]);
+        frameWatchdogs.current[index] = null;
+      }
+      const cur = streamEnginesRef.current[index] || 'mediamtx';
+      if (cur === 'mediamtx') {
+        setStreamEngines(prev => ({ ...prev, [index]: 'ffmpeg-hls' }));
+        initHls(index, streamUrl, 'ffmpeg-hls');
+      } else if (cur === 'ffmpeg-hls') {
+        setStreamEngines(prev => ({ ...prev, [index]: 'ffmpeg-mjpeg' }));
+        initHls(index, streamUrl, 'ffmpeg-mjpeg');
+      } else {
+        setStreamStatuses(prev => ({ ...prev, [index]: 'standby' }));
+      }
+    };
+
+    if (activeEngine === 'ffmpeg-mjpeg') {
+      setStreamStatuses(prev => ({ ...prev, [index]: 'connecting' }));
+      setMjpegNonces(prev => ({ ...prev, [index]: Date.now() }));
+      frameWatchdogs.current[index] = setTimeout(() => {
+        const img = imgRefs.current[index];
+        if (!img || !img.complete || img.naturalWidth === 0) {
+          setStreamStatuses(prev => ({ ...prev, [index]: 'standby' }));
+          reconnectTimers.current[index] = setTimeout(() => {
+            setStreamEngines(prev => ({ ...prev, [index]: 'mediamtx' }));
+            initHls(index, streamUrl, 'mediamtx');
+          }, 6000);
+        }
+      }, 7500);
+      return;
+    }
+
+    const video = videoRefs.current[index];
+    if (!video) return;
+
+    if (video.srcObject) {
+      video.srcObject = null;
     }
 
     video.muted = true;
@@ -307,86 +358,106 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
       return { ...prev, [index]: 'connecting' };
     });
 
-    const defaultSlug = index === 0 ? 'cam1' : (index === 1 ? 'cam2' : 'cam3');
-    const streamUrl = urlOverride || camerasRef.current[index]?.hlsUrl || `/hls/${defaultSlug}/index.m3u8`;
-    const targetUrl = normalizeHlsStreamUrl(streamUrl, defaultSlug);
+    let targetUrl = normalizeHlsStreamUrl(streamUrl, defaultSlug);
+    if (activeEngine === 'ffmpeg-hls') {
+      try {
+        const res = await api.startFfmpegHls(camId);
+        if (!res.available) {
+          setStreamStatuses(prev => ({ ...prev, [index]: 'standby' }));
+          reconnectTimers.current[index] = setTimeout(() => {
+            setStreamEngines(prev => ({ ...prev, [index]: 'mediamtx' }));
+            initHls(index, streamUrl, 'mediamtx');
+          }, 6000);
+          return;
+        }
+        targetUrl = res.hlsUrl || `/hls-ffmpeg/${defaultSlug}/index.m3u8`;
+      } catch {
+        setStreamEngines(prev => ({ ...prev, [index]: 'ffmpeg-mjpeg' }));
+        initHls(index, streamUrl, 'ffmpeg-mjpeg');
+        return;
+      }
+    }
 
     const scheduleReconnect = (delayMs = 5000) => {
       if (reconnectTimers.current[index]) clearTimeout(reconnectTimers.current[index]);
       reconnectTimers.current[index] = setTimeout(() => {
-        console.log(`[Weighbridge Cam ${index + 1}] 🔄 Auto-reconnecting live stream...`);
-        initHls(index, streamUrl);
+        initHls(index, streamUrl, 'mediamtx');
       }, delayMs);
     };
 
     if (Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 30,
+        enableWorker: false,
+        lowLatencyMode: activeEngine === 'mediamtx',
+        backBufferLength: 20,
         maxBufferLength: 30,
         maxMaxBufferLength: 60,
-        manifestLoadingTimeOut: 8000,
-        manifestLoadingMaxRetry: 6,
+        manifestLoadingTimeOut: 7000,
+        manifestLoadingMaxRetry: 3,
         manifestLoadingRetryDelay: 1000,
-        levelLoadingTimeOut: 8000,
-        fragLoadingTimeOut: 8000,
+        levelLoadingTimeOut: 7000,
+        fragLoadingTimeOut: 7000,
       });
 
       hlsInstances.current[index] = hls;
       hls.loadSource(targetUrl);
       hls.attachMedia(video);
 
+      const markConnectedIfReady = () => {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          if (frameWatchdogs.current[index]) {
+            clearTimeout(frameWatchdogs.current[index]);
+            frameWatchdogs.current[index] = null;
+          }
+          stopFeed(index);
+          setStreamStatuses(prev => prev[index] === 'connected' ? prev : ({ ...prev, [index]: 'connected' }));
+        }
+      };
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         stopFeed(index);
         video.muted = true;
         video.play().catch(e => console.warn('Autoplay error:', e));
-        setStreamStatuses(prev => ({ ...prev, [index]: 'connected' }));
+        markConnectedIfReady();
       });
 
-      hls.on(Hls.Events.FRAG_LOADED, () => {
-        stopFeed(index);
-        setStreamStatuses(prev => prev[index] === 'connected' ? prev : ({ ...prev, [index]: 'connected' }));
-      });
-
-      video.onplaying = () => {
-        stopFeed(index);
-        setStreamStatuses(prev => ({ ...prev, [index]: 'connected' }));
-      };
-
-      video.onloadeddata = () => {
-        stopFeed(index);
-        setStreamStatuses(prev => ({ ...prev, [index]: 'connected' }));
-      };
-
+      hls.on(Hls.Events.FRAG_LOADED, markConnectedIfReady);
+      video.onplaying = markConnectedIfReady;
+      video.onloadeddata = markConnectedIfReady;
       video.oncanplay = () => {
-        stopFeed(index);
         video.play().catch(() => {});
-        setStreamStatuses(prev => ({ ...prev, [index]: 'connected' }));
+        markConnectedIfReady();
       };
+
+      frameWatchdogs.current[index] = setTimeout(() => {
+        if (video.videoWidth === 0 || video.readyState < 2) {
+          escalateFallback();
+        }
+      }, activeEngine === 'mediamtx' ? 4500 : 7500);
 
       let netRetry = 0;
+      let mediaRetry = 0;
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
               netRetry++;
-              if (netRetry <= 3) {
-                console.warn(`[Weighbridge Cam ${index + 1}] HLS network error (${data.details}), retrying startLoad...`);
+              if (netRetry <= 2) {
                 hls.startLoad();
               } else {
-                setStreamStatuses(prev => ({ ...prev, [index]: 'standby' }));
-                scheduleReconnect(5000);
+                escalateFallback();
               }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
-              console.warn(`[Weighbridge Cam ${index + 1}] HLS media error (${data.details}), recovering...`);
-              hls.recoverMediaError();
+              mediaRetry++;
+              if (mediaRetry <= 1) {
+                hls.recoverMediaError();
+              } else {
+                escalateFallback();
+              }
               break;
             default:
-              console.warn(`[Weighbridge Cam ${index + 1}] Fatal HLS error (${data.details}), scheduling reconnect...`);
-              setStreamStatuses(prev => ({ ...prev, [index]: 'standby' }));
-              scheduleReconnect(3000);
+              escalateFallback();
               break;
           }
         }
@@ -409,7 +480,8 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
   useEffect(() => {
     const timer = setTimeout(() => {
       cameras.forEach((cam, idx) => {
-        initHls(idx, cam.hlsUrl);
+        setStreamEngines(prev => ({ ...prev, [idx]: 'mediamtx' }));
+        initHls(idx, cam.hlsUrl, 'mediamtx');
       });
     }, 150);
 
@@ -419,6 +491,10 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
         if (reconnectTimers.current[idx]) {
           clearTimeout(reconnectTimers.current[idx]);
           reconnectTimers.current[idx] = null;
+        }
+        if (frameWatchdogs.current[idx]) {
+          clearTimeout(frameWatchdogs.current[idx]);
+          frameWatchdogs.current[idx] = null;
         }
         if (hlsInstances.current[idx]) {
           try {
@@ -437,6 +513,7 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
   ): string | null => {
     const cam = cameras[screenIndex] || cameras[0];
     const video = videoRefs.current[screenIndex];
+    const img = imgRefs.current[screenIndex];
 
     const targetW = 1280;
     const targetH = 720;
@@ -450,6 +527,13 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
     if (video && video.readyState >= 2 && video.videoWidth > 0) {
       try {
         ctx.drawImage(video, 0, 0, targetW, targetH);
+        drawn = true;
+      } catch (e) {
+        drawn = false;
+      }
+    } else if (img && img.complete && img.naturalWidth > 0) {
+      try {
+        ctx.drawImage(img, 0, 0, targetW, targetH);
         drawn = true;
       } catch (e) {
         drawn = false;
@@ -700,14 +784,39 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
 
             {/* Viewport Screen */}
             <div className="relative aspect-[16/10] bg-neutral-950 flex items-center justify-center overflow-hidden">
-              {/* HTML5 Video element for physical HLS stream or live canvas stream */}
-              <video
-                ref={el => { videoRefs.current[idx] = el; }}
-                className={`absolute inset-0 w-full h-full object-cover z-0 ${streamStatuses[idx] === 'connected' ? 'block' : 'hidden'}`}
-                playsInline
-                muted
-                autoPlay
-              />
+              {/* HTML5 Video element for physical HLS stream (MediaMTX or FFmpeg H.264) */}
+              {streamEngines[idx] !== 'ffmpeg-mjpeg' && (
+                <video
+                  ref={el => { videoRefs.current[idx] = el; }}
+                  className={`absolute inset-0 w-full h-full object-cover z-0 ${streamStatuses[idx] === 'connected' ? 'block' : 'hidden'}`}
+                  playsInline
+                  muted
+                  autoPlay
+                />
+              )}
+
+              {/* Direct FFmpeg MJPEG fallback */}
+              {streamEngines[idx] === 'ffmpeg-mjpeg' && (
+                <img
+                  ref={el => { imgRefs.current[idx] = el; }}
+                  src={`/api/cameras/${encodeURIComponent(cam.id)}/mjpeg?t=${mjpegNonces[idx] || 0}`}
+                  alt={`${cam.name} Live Stream`}
+                  className={`absolute inset-0 w-full h-full object-cover z-0 ${streamStatuses[idx] === 'connected' ? 'block' : 'hidden'}`}
+                  onLoad={() => {
+                    if (frameWatchdogs.current[idx]) {
+                      clearTimeout(frameWatchdogs.current[idx]);
+                      frameWatchdogs.current[idx] = null;
+                    }
+                    stopFeed(idx);
+                    setStreamStatuses(prev => ({ ...prev, [idx]: 'connected' }));
+                  }}
+                  onError={() => {
+                    if (streamEnginesRef.current[idx] === 'ffmpeg-mjpeg') {
+                      setStreamStatuses(prev => ({ ...prev, [idx]: 'standby' }));
+                    }
+                  }}
+                />
+              )}
 
               {/* Connecting Overlay */}
               {streamStatuses[idx] === 'connecting' && (

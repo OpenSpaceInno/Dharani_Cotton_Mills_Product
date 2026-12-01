@@ -30,6 +30,7 @@
     "electron/**/*",
     "server/index.js",
     "server/db.js",
+    "server/ffmpeg-stream-service.js",
     "server/anpr-processor.js",
     "server/ftp-anpr-watcher.js",
     "server/cloud-sync-service.js",

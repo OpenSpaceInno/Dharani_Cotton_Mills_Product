@@ -78,12 +78,26 @@ if %ERRORLEVEL% EQU 0 (
 echo.
 
 :: 5. Check MediaMTX HLS Gateway Port 8888
-echo [5/5] Checking HLS Video Gateway (Port 8888)...
+echo [5/6] Checking HLS Video Gateway (Port 8888)...
 netstat -ano | find "8888" | find "LISTENING" >nul 2>&1
 if %ERRORLEVEL% EQU 0 (
     echo    [PASS] HLS Video Gateway is RUNNING on Port 8888.
 ) else (
     echo    [INFO] Video Gateway will auto-start when Dharani Weighbridge is launched.
+)
+echo.
+
+:: 6. Check FFmpeg Availability for Universal Camera Transcoding
+echo [6/6] Checking FFmpeg Video Transcoder...
+where ffmpeg >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo    [PASS] FFmpeg is installed and available on PATH.
+) else (
+    if exist "C:\ffmpeg\bin\ffmpeg.exe" (
+        echo    [PASS] FFmpeg found at C:\ffmpeg\bin\ffmpeg.exe
+    ) else (
+        echo    [INFO] FFmpeg not on global PATH (app also auto-scans WinGet/Program Files).
+    )
 )
 echo.
 

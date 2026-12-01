@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 
 interface LiveANPRDetectorProps {
   cameraId: string;
-  videoElement: HTMLVideoElement | null;
+  videoElement: HTMLVideoElement | HTMLImageElement | null;
   onPlateDetected: (plate: string, confidence: number, imageUrl?: string) => void;
   enabled?: boolean;
   onRegisterCapture?: (captureFunc: () => void) => void;
@@ -82,10 +82,17 @@ export function LiveANPRDetector({
   const processFrame = useCallback(async () => {
     if (!enabled || isProcessing || !videoElement) return;
 
-    // Check if video is actually playing
-    if (videoElement.paused || videoElement.readyState < 2) {
-      console.log(`[${cameraId}] Video not ready for capture`);
-      return;
+    // Check if media element is actually ready
+    if (videoElement instanceof HTMLVideoElement) {
+      if (videoElement.paused || videoElement.readyState < 2 || videoElement.videoWidth === 0) {
+        console.log(`[${cameraId}] Video not ready for capture`);
+        return;
+      }
+    } else if (videoElement instanceof HTMLImageElement) {
+      if (!videoElement.complete || videoElement.naturalWidth === 0) {
+        console.log(`[${cameraId}] MJPEG image not ready for capture`);
+        return;
+      }
     }
 
     try {
