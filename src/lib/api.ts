@@ -801,21 +801,70 @@ class ApiClient {
       source?: string;
       timestamp?: string;
       cameraId?: string;
+      fileName?: string;
+      ftpDir?: string;
+      ftpHost?: string;
+      ftpSaved?: boolean;
+      imageUrl?: string;
+      evidenceImageUrl?: string;
       matchedVehicle?: {
         make?: string;
         model?: string;
         driverName?: string;
         partyName?: string;
         product?: string;
+        vehicleType?: string;
+        qualityGrade?: string;
       };
       message?: string;
     }>('/gate/latest-vehicle');
   }
 
-  async postLatestGateVehicle(data: { vehicleRegNo: string; confidence?: number; source?: string; cameraId?: string; imageUrl?: string }) {
-    return this.request<{ success: boolean; vehicleRegNo: string; message: string }>('/gate/latest-vehicle', {
+  async postLatestGateVehicle(data: {
+    vehicleRegNo: string;
+    confidence?: number;
+    source?: string;
+    cameraId?: string;
+    imageUrl?: string;
+    imageData?: string;
+    saveToFtp?: boolean;
+  }) {
+    return this.request<{
+      success: boolean;
+      vehicleRegNo: string;
+      fileName?: string;
+      ftpSaved?: boolean;
+      ftpDir?: string;
+      ftpHost?: string;
+      ftpError?: string | null;
+      imageUrl?: string;
+      evidenceImageUrl?: string;
+      timestamp?: string;
+      matchedVehicle?: any;
+      message: string;
+    }>('/gate/latest-vehicle', {
       method: 'POST',
       body: JSON.stringify(data),
+    });
+  }
+
+  async autoScanGateCamera(cameraId = 'cam_gate_1') {
+    return this.request<{
+      success: boolean;
+      detected: boolean;
+      vehicleRegNo?: string;
+      confidence?: number;
+      fileName?: string;
+      ftpSaved?: boolean;
+      ftpDir?: string;
+      ftpHost?: string;
+      imageUrl?: string;
+      timestamp?: string;
+      matchedVehicle?: any;
+      message?: string;
+    }>('/gate/auto-scan', {
+      method: 'POST',
+      body: JSON.stringify({ cameraId }),
     });
   }
 

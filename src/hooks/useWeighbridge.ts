@@ -178,16 +178,25 @@ export const useWeighbridge = () => {
     confidence: number;
     timestamp?: string;
     source?: string;
+    fileName?: string;
+    ftpDir?: string;
+    ftpHost?: string;
+    ftpSaved?: boolean;
+    imageUrl?: string;
+    evidenceImageUrl?: string;
     matchedVehicle?: any;
   } | null>(null);
 
+  const lastAutoSyncedGatePlateRef = useRef<string>('');
+  const vehicleRegNoRef = useRef<string>(formData.vehicleRegNo);
+  vehicleRegNoRef.current = formData.vehicleRegNo;
   const [recentGateVehicles, setRecentGateVehicles] = useState<any[]>([]);
   const [autoSyncGateVehicle, setAutoSyncGateVehicle] = useState<boolean>(() => {
     try {
       const stored = localStorage.getItem('rmc_auto_sync_gate');
-      return stored === 'true';
+      return stored !== 'false';
     } catch {
-      return false;
+      return true;
     }
   });
 
@@ -321,9 +330,13 @@ export const useWeighbridge = () => {
   }, [pendingVehicles, sessions, loadPendingVehicle]);
 
   // Function to apply a gate vehicle to form (links pending vehicle if one exists) & sets Gate Evidence Snapshot
-  const applyGateVehicle = useCallback((veh: { vehicleRegNo: string; matchedVehicle?: any; imageUrl?: string; evidenceImageUrl?: string; fileName?: string }) => {
+  const applyGateVehicle = useCallback((
+    veh: { vehicleRegNo: string; matchedVehicle?: any; imageUrl?: string; evidenceImageUrl?: string; fileName?: string },
+    options?: { autoOnly?: boolean }
+  ) => {
     if (!veh || !veh.vehicleRegNo) return;
-    const cleanReg = veh.vehicleRegNo.trim().toUpperCase();
+    const cleanReg = veh.vehicleRegNo.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    if (!cleanReg) return;
 
     // 1. Show Gate Monitor vehicle snapshot as "Vehicle Evidence" snapshot (Slot 0 / angle: 'front')
     const evUrl = veh.imageUrl || veh.evidenceImageUrl || (veh.fileName ? `/snapshots/${veh.fileName}` : '');
@@ -341,10 +354,19 @@ export const useWeighbridge = () => {
       });
     }
 
+    if (options?.autoOnly) {
+      // Only auto-fill empty/previously auto-synced vehicle numbers so we don't overwrite an active manual/camera weighment
+      const currentClean = (vehicleRegNoRef.current || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      if (currentClean && currentClean !== lastAutoSyncedGatePlateRef.current) {
+        return;
+      }
+    }
+
     const pendingMatch = pendingVehicles.find(
-      (p) => p.vehicleRegNo && p.vehicleRegNo.trim().toUpperCase() === cleanReg
+      (p) => p.vehicleRegNo && p.vehicleRegNo.replace(/[^A-Z0-9]/gi, '').toUpperCase() === cleanReg
     );
     if (pendingMatch) {
+      lastAutoSyncedGatePlateRef.current = cleanReg;
       loadPendingVehicle(pendingMatch);
       if (evUrl) {
         setEvidenceList((prev) => {
@@ -361,13 +383,15 @@ export const useWeighbridge = () => {
       return;
     }
 
+    lastAutoSyncedGatePlateRef.current = cleanReg;
     setFormData((prev) => ({
       ...prev,
       vehicleRegNo: cleanReg,
       partyName: prev.partyName || veh.matchedVehicle?.partyName || '',
       product: prev.product || veh.matchedVehicle?.product || '',
       agent: prev.agent || veh.matchedVehicle?.driverName || '',
-      vehicleType: prev.vehicleType || (veh.matchedVehicle?.make ? `${veh.matchedVehicle.make} ${veh.matchedVehicle.model || ''}`.trim() : prev.vehicleType),
+      vehicleType: prev.vehicleType || veh.matchedVehicle?.vehicleType || '',
+      qualityGrade: prev.qualityGrade || veh.matchedVehicle?.qualityGrade || '',
     }));
   }, [pendingVehicles, loadPendingVehicle]);
 
@@ -422,7 +446,7 @@ export const useWeighbridge = () => {
           setLatestGateVehicle(latestRes as any);
 
           if (autoSyncGateVehicle) {
-            applyGateVehicle(latestRes as any);
+            applyGateVehicle(latestRes as any, { autoOnly: true });
           }
         }
       } catch (err) {
@@ -1785,6 +1809,32 @@ export const useWeighbridge = () => {
     });
   }, []);
 
+  const gateComparison = useMemo(() => {
+    const normalize = (v?: string) => (v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const gatePlate = normalize(latestGateVehicle?.vehicleRegNo);
+    const weighbridgePlate = normalize(formData.vehicleRegNo);
+
+    let status: 'matched' | 'mismatch' | 'gate_only' | 'no_gate_data' = 'no_gate_data';
+    if (gatePlate && weighbridgePlate) {
+      status = gatePlate === weighbridgePlate ? 'matched' : 'mismatch';
+    } else if (gatePlate) {
+      status = 'gate_only';
+    }
+
+    return {
+      gatePlate,
+      weighbridgePlate,
+      status,
+      isMatch: status === 'matched',
+      fileName: latestGateVehicle?.fileName || '',
+      ftpDir: latestGateVehicle?.ftpDir || '',
+      ftpHost: latestGateVehicle?.ftpHost || '',
+      timestamp: latestGateVehicle?.timestamp || '',
+      imageUrl: latestGateVehicle?.imageUrl || latestGateVehicle?.evidenceImageUrl || '',
+      source: latestGateVehicle?.source || '',
+    };
+  }, [latestGateVehicle, formData.vehicleRegNo]);
+
   return {
     currentWeight,
     formData,
@@ -1822,6 +1872,7 @@ export const useWeighbridge = () => {
     applyPartyDetails,
     latestGateVehicle,
     recentGateVehicles,
+    gateComparison,
     autoSyncGateVehicle,
     setAutoSyncGateVehicle: handleSetAutoSync,
     fetchAndApplyGateVehicle,

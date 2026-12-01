@@ -40,6 +40,8 @@ export interface DualCameraFeedPanelProps {
   onPlateDetected?: (plate: string) => void;
   currentWeight?: number;
   vehicleRegNo?: string;
+  gateVehicleRegNo?: string;
+  gateMatchStatus?: 'matched' | 'mismatch' | 'gate_only' | 'no_gate_data';
   transactionNo?: number;
   companyName?: string;
   weighbridgeLicense?: string;
@@ -51,6 +53,8 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
   onPlateDetected,
   currentWeight = 0,
   vehicleRegNo = '',
+  gateVehicleRegNo = '',
+  gateMatchStatus = 'no_gate_data',
   transactionNo = 0,
   companyName = 'DHARANI COTTON MILLS / APARNA RMC',
   weighbridgeLicense = 'WB/2026/RMC-449',
@@ -850,22 +854,47 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
 
 
 
-              {/* Camera 1 ANPR Interactive Tag & Auto-Fetch Button */}
+              {/* Camera 1 ANPR Interactive Tag & Gate 1 FTP Verification Badge */}
               {idx === 0 && (
-                <div className="absolute bottom-2 left-2 z-20 flex items-center gap-2">
-                  {vehicleRegNo || cam.plateSample ? (
+                <div className="absolute bottom-2 left-2 z-20 flex items-center gap-1.5">
+                  {vehicleRegNo || cam.plateSample || gateVehicleRegNo ? (
                     <button
                       type="button"
                       onClick={() => {
-                        const detected = cam.plateSample || vehicleRegNo;
+                        const detected = cam.plateSample || gateVehicleRegNo || vehicleRegNo;
                         if (detected && onPlateDetected) onPlateDetected(detected);
                       }}
-                      className="bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/50 px-2.5 py-1 rounded-md shadow-sm transition-all active:scale-95 flex items-center gap-1.5 text-xs font-mono font-bold"
-                      title="Click to apply detected plate to Vehicle No"
+                      className={`text-white border px-2.5 py-1 rounded-md shadow-sm transition-all active:scale-95 flex items-center gap-1.5 text-xs font-mono font-bold ${
+                        gateMatchStatus === 'mismatch'
+                          ? 'bg-rose-600 hover:bg-rose-500 border-rose-400/60'
+                          : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/50'
+                      }`}
+                      title={
+                        gateMatchStatus === 'mismatch'
+                          ? `Gate 1 (${gateVehicleRegNo}) does not match Weighbridge (${vehicleRegNo}) - click to apply Gate 1`
+                          : 'Click to apply detected plate to Vehicle No'
+                      }
                     >
                       <Scan className="w-3.5 h-3.5 text-white animate-pulse" />
-                      <span>ANPR: {vehicleRegNo || cam.plateSample}</span>
-                      <span className="text-[10px] bg-white/20 px-1 py-0.2 rounded uppercase">Apply</span>
+                      <span>
+                        ANPR: {cam.plateSample || vehicleRegNo || gateVehicleRegNo}
+                      </span>
+                      {gateMatchStatus === 'matched' && (
+                        <span className="text-[10px] bg-white/25 px-1.5 py-0.5 rounded uppercase">
+                          Gate Match ✓
+                        </span>
+                      )}
+                      {gateMatchStatus === 'mismatch' && (
+                        <span className="text-[10px] bg-white/25 px-1.5 py-0.5 rounded uppercase">
+                          Gate: {gateVehicleRegNo} ⚠
+                        </span>
+                      )}
+                      {gateMatchStatus === 'gate_only' && (
+                        <span className="text-[10px] bg-white/20 px-1 py-0.5 rounded uppercase">Apply FTP</span>
+                      )}
+                      {gateMatchStatus === 'no_gate_data' && (
+                        <span className="text-[10px] bg-white/20 px-1 py-0.5 rounded uppercase">Apply</span>
+                      )}
                     </button>
                   ) : (
                     <div

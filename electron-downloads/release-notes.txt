@@ -1,12 +1,12 @@
 ================================================================================
 Dharani Weighbridge Desktop Application — Release Notes
 ================================================================================
-Version: 1.1.0
+Version: 1.1.1
 Architecture: Windows x64 (64-bit)
 Target OS: Windows 10 / Windows 11 / Windows Server 2016+
-Package Type: Production NSIS Installer (Dharani-Weighbridge-Setup-1.1.0-x64.exe)
-Installer Size: ~141.89 MB
-SHA-256: 37640bb4b33399a39ae73ee6a95f2be6d5c3ae643b207a14c202f99990291a61
+Package Type: Production NSIS Installer (Dharani-Weighbridge-Setup-1.1.1-x64.exe)
+Installer Size: ~141.90 MB
+SHA-256: afa7d45b326a86a9797c1685610ccb31383c9b2d866588dff203a7b153fd2bf5
 Release Date: 2026-12-01
 
 ================================================================================
@@ -40,7 +40,7 @@ KEY FEATURES & CAPABILITIES
 ================================================================================
 INSTALLATION & FIRST-RUN SETUP
 ================================================================================
-1. Double-click 'Dharani-Weighbridge-Setup-1.1.0-x64.exe' and follow the installation wizard.
+1. Double-click 'Dharani-Weighbridge-Setup-1.1.1-x64.exe' and follow the installation wizard.
 2. Select your destination directory and create desktop / start menu shortcuts.
 3. Open or edit your configuration at:
    %APPDATA%\Dharani Weighbridge\server.env

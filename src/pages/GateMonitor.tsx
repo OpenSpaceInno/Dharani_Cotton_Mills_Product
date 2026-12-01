@@ -20,6 +20,16 @@ const GateMonitor = () => {
   const [checkingDb, setCheckingDb] = useState(true);
   const [detectedPlate, setDetectedPlate] = useState<string>("");
   const [detectedConfidence, setDetectedConfidence] = useState<number>(0);
+  const [gateMeta, setGateMeta] = useState<{
+    fileName?: string;
+    ftpDir?: string;
+    ftpHost?: string;
+    ftpSaved?: boolean;
+    imageUrl?: string;
+    timestamp?: string;
+    source?: string;
+  }>({});
+  const [isSavingFtp, setIsSavingFtp] = useState(false);
   const [isConnected] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const manualCaptureRef = useRef<(() => void) | null>(null);
@@ -39,6 +49,15 @@ const GateMonitor = () => {
         if (res && res.success && res.vehicleRegNo) {
           setDetectedPlate(res.vehicleRegNo);
           setDetectedConfidence(res.confidence || 0.98);
+          setGateMeta({
+            fileName: res.fileName,
+            ftpDir: res.ftpDir,
+            ftpHost: res.ftpHost,
+            ftpSaved: res.ftpSaved,
+            imageUrl: res.imageUrl || res.evidenceImageUrl,
+            timestamp: res.timestamp,
+            source: res.source,
+          });
         }
       } catch (err) {
         // Silently catch
@@ -60,6 +79,7 @@ const GateMonitor = () => {
         } else if (event.data?.type === 'GATE_VEHICLE_CLEARED') {
           setDetectedPlate('');
           setDetectedConfidence(0);
+          setGateMeta({});
         }
       };
     } catch (e) {}
@@ -96,10 +116,19 @@ const GateMonitor = () => {
         const plate = res.detection.vehicleRegNo;
         const imageUrl = res.detection.imageUrl || res.detection.evidenceImageUrl || (res.detection.fileName ? `/snapshots/${res.detection.fileName}` : '');
         setDetectedPlate(plate);
-        setDetectedConfidence(0.98);
-        handlePlateDetected(plate, 0.98, imageUrl);
+        setDetectedConfidence(res.detection.confidence || 0.98);
+        setGateMeta({
+          fileName: res.detection.fileName,
+          ftpDir: res.detection.ftpDir,
+          ftpHost: res.detection.ftpHost,
+          ftpSaved: true,
+          imageUrl,
+          timestamp: res.detection.timestamp,
+          source: res.detection.source,
+        });
+        handlePlateDetected(plate, res.detection.confidence || 0.98, imageUrl, { skipFtpUpload: true });
         toast.success(`FTP Camera Synced: ${plate}`, {
-          description: `Real vehicle detected from FTP file ${res.detection.fileName || 'camera upload'}`,
+          description: `Vehicle read from FTP file ${res.detection.fileName || 'camera upload'}`,
         });
       } else {
         toast.info("FTP Polled", {
@@ -121,6 +150,7 @@ const GateMonitor = () => {
       await api.clearGateVehicle();
       setDetectedPlate('');
       setDetectedConfidence(0);
+      setGateMeta({});
       try {
         localStorage.removeItem('rmc_gate_latest_vehicle');
         const channel = new BroadcastChannel('rmc_gate_sync');
@@ -131,8 +161,13 @@ const GateMonitor = () => {
     } catch (err) {}
   };
 
-  // Handle plate detection from live camera
-  const handlePlateDetected = (plate: string, confidence: number, imageUrl?: string) => {
+  // Handle plate detection from live camera or manual Gate 1 confirmation
+  const handlePlateDetected = async (
+    plate: string,
+    confidence: number,
+    imageUrl?: string,
+    options?: { skipFtpUpload?: boolean }
+  ) => {
     console.log('✅ Plate detected and displayed:', plate, 'Confidence:', confidence);
     setDetectedPlate(plate);
     setDetectedConfidence(confidence);
@@ -149,13 +184,47 @@ const GateMonitor = () => {
       }));
     } catch (e) {}
 
-    // 2. Post to backend API so Weighbridge can fetch from database
-    api.postLatestGateVehicle({
-      vehicleRegNo: cleanPlate,
-      confidence,
-      source: 'Gate Entry ANPR Camera (FTP)',
-      imageUrl: imageUrl || ''
-    }).catch(err => console.warn('Could not post gate vehicle to backend:', err));
+    // 2. Post to backend API so Gate 1 saves `unnamed_<plate>_<timestamp>.jpg` to Device Config FTP & notifies Weighbridge
+    try {
+      if (!options?.skipFtpUpload) setIsSavingFtp(true);
+      const isDataUrl = typeof imageUrl === 'string' && imageUrl.startsWith('data:image/');
+      const savedRes = await api.postLatestGateVehicle({
+        vehicleRegNo: cleanPlate,
+        confidence,
+        source: options?.skipFtpUpload ? 'Gate Entry ANPR Camera (FTP)' : 'Gate 1 ANPR Auto-Capture',
+        imageUrl: isDataUrl ? '' : (imageUrl || ''),
+        imageData: isDataUrl ? imageUrl : '',
+        saveToFtp: !options?.skipFtpUpload,
+      });
+
+      if (savedRes && savedRes.success) {
+        setGateMeta((prev) => ({
+          fileName: savedRes.fileName || prev.fileName,
+          ftpDir: savedRes.ftpDir || prev.ftpDir,
+          ftpHost: savedRes.ftpHost || prev.ftpHost,
+          ftpSaved: savedRes.ftpSaved ?? prev.ftpSaved,
+          imageUrl: savedRes.imageUrl || savedRes.evidenceImageUrl || prev.imageUrl || (isDataUrl ? imageUrl : ''),
+          timestamp: savedRes.timestamp || prev.timestamp,
+          source: options?.skipFtpUpload ? prev.source : 'Gate 1 ANPR Camera -> FTP',
+        }));
+
+        if (!options?.skipFtpUpload && savedRes.fileName) {
+          if (savedRes.ftpSaved) {
+            toast.success(`Gate 1 Saved to FTP: ${cleanPlate}`, {
+              description: `${savedRes.fileName} stored in ${savedRes.ftpDir || 'Device Config FTP'}`,
+            });
+          } else if (savedRes.ftpError) {
+            toast.warning(`Gate 1 Recorded (${cleanPlate}), FTP Warning`, {
+              description: savedRes.ftpError,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Could not post gate vehicle to backend:', err);
+    } finally {
+      if (!options?.skipFtpUpload) setIsSavingFtp(false);
+    }
 
     // 3. Broadcast real-time event to Weighbridge module
     try {
@@ -309,9 +378,20 @@ const GateMonitor = () => {
         )}
 
         {/* Detected Plate Display */}
-        <SimplePlateDisplay 
+        <SimplePlateDisplay
           plateNumber={detectedPlate}
           confidence={detectedConfidence}
+          fileName={gateMeta.fileName}
+          ftpDir={gateMeta.ftpDir}
+          ftpHost={gateMeta.ftpHost}
+          ftpSaved={gateMeta.ftpSaved}
+          imageUrl={gateMeta.imageUrl}
+          timestamp={gateMeta.timestamp}
+          source={gateMeta.source}
+          isSyncingFtp={isProcessing}
+          isSavingFtp={isSavingFtp}
+          onSyncFtp={handleSyncFtpNow}
+          onConfirmToFtp={(plate) => handlePlateDetected(plate, 1.0)}
         />
       </div>
     </div>

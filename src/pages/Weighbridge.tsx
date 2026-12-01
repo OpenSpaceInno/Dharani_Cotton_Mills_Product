@@ -73,6 +73,7 @@ export const Weighbridge: React.FC = () => {
     applyPartyDetails,
     latestGateVehicle,
     recentGateVehicles,
+    gateComparison,
     autoSyncGateVehicle,
     setAutoSyncGateVehicle,
     fetchAndApplyGateVehicle,
@@ -572,6 +573,71 @@ export const Weighbridge: React.FC = () => {
                   title="Next Transaction (▶)"
                 >
                   <ChevronRight className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Gate 1 (FTP) <-> Weighbridge Vehicle Verification Strip */}
+            <div
+              className={`mb-3 px-3 py-2 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 transition-colors ${
+                gateComparison.status === 'matched'
+                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                  : gateComparison.status === 'mismatch'
+                  ? 'bg-rose-500/10 border-rose-500/50 text-rose-800 dark:text-rose-300'
+                  : gateComparison.status === 'gate_only'
+                  ? 'bg-blue-500/10 border-blue-500/30 text-blue-800 dark:text-blue-300'
+                  : 'bg-muted/40 border-border text-muted-foreground'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <span className="font-bold uppercase tracking-wider text-[10px] opacity-80">Gate 1 (FTP):</span>
+                <span className="font-mono font-black text-xs px-2 py-0.5 rounded bg-background/80 border border-current/20">
+                  {gateComparison.gatePlate || 'Waiting...'}
+                </span>
+                <span className="opacity-60">vs</span>
+                <span className="font-bold uppercase tracking-wider text-[10px] opacity-80">Weighbridge:</span>
+                <span className="font-mono font-black text-xs px-2 py-0.5 rounded bg-background/80 border border-current/20">
+                  {gateComparison.weighbridgePlate || '—'}
+                </span>
+
+                {gateComparison.status === 'matched' && (
+                  <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    SAME VEHICLE VERIFIED
+                  </span>
+                )}
+                {gateComparison.status === 'mismatch' && (
+                  <span className="inline-flex items-center gap-1 font-bold text-rose-700 dark:text-rose-300">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    VEHICLE MISMATCH! CHECK TRUCK
+                  </span>
+                )}
+                {gateComparison.fileName && (
+                  <span className="hidden xl:inline-block font-mono text-[10px] opacity-75 truncate max-w-[220px]" title={`${gateComparison.ftpDir || ''} / ${gateComparison.fileName}`}>
+                    FTP: {gateComparison.fileName}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(gateComparison.status === 'mismatch' || gateComparison.status === 'gate_only') && latestGateVehicle && (
+                  <button
+                    type="button"
+                    onClick={() => applyGateVehicle(latestGateVehicle)}
+                    className="px-2 py-1 rounded bg-primary text-primary-foreground font-semibold text-[11px] hover:opacity-90 transition-opacity cursor-pointer"
+                    title="Apply Gate 1 vehicle number to Weighbridge"
+                  >
+                    Use Gate 1 ({gateComparison.gatePlate})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleFetchGate}
+                  className="px-2 py-1 rounded bg-background/80 hover:bg-background border border-border text-foreground font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
+                  title="Read latest unnamed_vehicleno file from Device Config FTP folder"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Sync FTP</span>
                 </button>
               </div>
             </div>
@@ -1307,6 +1373,8 @@ export const Weighbridge: React.FC = () => {
             }}
             currentWeight={currentWeight.weight}
             vehicleRegNo={formData.vehicleRegNo}
+            gateVehicleRegNo={gateComparison.gatePlate}
+            gateMatchStatus={gateComparison.status}
             transactionNo={formData.transactionNo}
             companyName={company.firmName || company.companyName || 'DHARANI COTTON MILLS'}
             weighbridgeLicense={company.weighbridgeLicense}

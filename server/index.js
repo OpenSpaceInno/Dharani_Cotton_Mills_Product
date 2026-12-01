@@ -1174,9 +1174,94 @@ app.post('/api/anpr/detect', upload.single('image'), async (req, res) => {
     }
     
     const result = await anprProcessor.detectPlate(imageData, camera_id);
+
+    // If Gate 1 detected a plate, auto-save unnamed_<vehicleno>_<timestamp>.jpg to active Device Config FTP
+    const camKey = String(camera_id || 'cam_gate_1').toLowerCase();
+    const isGateCam = camKey.includes('gate_1') || camKey === 'cam1' || camKey === 'gate' || camKey === 'cam_gate_1';
+    if (result?.success && Array.isArray(result.plates) && result.plates.length > 0 && isGateCam) {
+      const top = result.plates[0];
+      try {
+        gateVehicleClearedAt = 0;
+        const saved = await ftpAnprWatcher.saveGateDetectionToFtp({
+          vehicleRegNo: top.plate,
+          imageBuffer: Buffer.isBuffer(imageData) ? imageData : null,
+          base64Data: typeof imageData === 'string' ? imageData : '',
+          confidence: top.confidence || 0.95,
+          source: 'Gate 1 ANPR Auto-Capture',
+          cameraId: camera_id || 'cam_gate_1',
+        });
+        latestGateVehicleCache = saved;
+        result.ftpResult = {
+          fileName: saved.fileName,
+          ftpSaved: saved.ftpSaved,
+          ftpDir: saved.ftpDir,
+          ftpHost: saved.ftpHost,
+          imageUrl: saved.imageUrl,
+        };
+      } catch (ftpErr) {
+        console.warn('[ANPR Detect] Gate 1 FTP auto-save notice:', ftpErr.message);
+      }
+    }
+
     res.json(result);
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Server-side Gate 1 auto-scan: captures live FFmpeg frame from Gate 1 camera, runs ANPR, and saves to configured FTP
+app.post('/api/gate/auto-scan', async (req, res) => {
+  try {
+    const requestedCamId = req.body?.cameraId || 'cam_gate_1';
+    let target = await resolveCameraStreamTarget(requestedCamId);
+    if (!target) {
+      target = await resolveCameraStreamTarget('cam1');
+    }
+    if (!target || !target.rtspUrl) {
+      return res.json({ success: false, detected: false, message: 'Gate 1 camera stream not configured' });
+    }
+
+    const jpeg = await ffmpegStreamService.captureSnapshotJpeg(target.slug, target.rtspUrl, 4500);
+    if (!jpeg || jpeg.length === 0) {
+      return res.json({ success: false, detected: false, message: 'Gate 1 live frame not ready yet' });
+    }
+
+    const anprRes = await anprProcessor.detectPlate(jpeg, target.camera?.device_id || requestedCamId);
+    if (!anprRes?.success || !Array.isArray(anprRes.plates) || anprRes.plates.length === 0) {
+      return res.json({
+        success: true,
+        detected: false,
+        engine: anprRes?.engine || 'none',
+        message: 'No license plate visible in current Gate 1 frame',
+      });
+    }
+
+    const top = anprRes.plates[0];
+    gateVehicleClearedAt = 0;
+    const saved = await ftpAnprWatcher.saveGateDetectionToFtp({
+      vehicleRegNo: top.plate,
+      imageBuffer: jpeg,
+      confidence: top.confidence || 0.96,
+      source: `Gate 1 ANPR Auto-Scan (${anprRes.engine || 'ocr'})`,
+      cameraId: target.camera?.device_id || requestedCamId,
+    });
+    latestGateVehicleCache = saved;
+
+    return res.json({
+      success: true,
+      detected: true,
+      vehicleRegNo: saved.vehicleRegNo,
+      confidence: saved.confidence,
+      fileName: saved.fileName,
+      ftpSaved: saved.ftpSaved,
+      ftpDir: saved.ftpDir,
+      ftpHost: saved.ftpHost,
+      imageUrl: saved.imageUrl,
+      timestamp: saved.timestamp,
+      matchedVehicle: saved.matchedVehicle,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 
@@ -1289,7 +1374,33 @@ app.post('/api/anpr/webhook/:cameraId', async (req, res) => {
     }
     
     console.log(`✅ ANPR event created: ${event_id}`);
-    
+
+    // Mirror Gate 1 webhook detections to active Device Config FTP folder as unnamed_<vehicleno>_<timestamp>.jpg
+    try {
+      const cleanPlate = String(plate).replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      gateVehicleClearedAt = 0;
+      let frameBuffer = null;
+      if (typeof image_url === 'string' && image_url.startsWith('data:image/')) {
+        frameBuffer = Buffer.from(image_url.replace(/^data:image\/\w+;base64,/, ''), 'base64');
+      } else {
+        const target = await resolveCameraStreamTarget(cameraId).catch(() => null);
+        if (target?.rtspUrl) {
+          frameBuffer = await ffmpegStreamService.captureSnapshotJpeg(target.slug, target.rtspUrl, 2500).catch(() => null);
+        }
+      }
+      const saved = await ftpAnprWatcher.saveGateDetectionToFtp({
+        vehicleRegNo: cleanPlate,
+        imageBuffer: frameBuffer,
+        confidence,
+        source: `Gate 1 Webhook (${cameraId})`,
+        cameraId,
+        skipDbInsert: true,
+      });
+      latestGateVehicleCache = saved;
+    } catch (ftpErr) {
+      console.warn('[Webhook] Gate FTP sync warning:', ftpErr.message);
+    }
+
     res.json({ 
       success: true, 
       event_id,
@@ -1312,11 +1423,13 @@ let gateVehicleClearedAt = 0;
 // GET /api/gate/latest-vehicle
 app.get('/api/gate/latest-vehicle', async (req, res) => {
   try {
+    await ftpAnprWatcher.reloadConfigFromDb(false);
+
     // 1. Check active real-time detection from FTP Watcher
     let ftpLatest = ftpAnprWatcher.getLatestDetection();
 
-    // If not in memory yet, do an active sync directly from FTP
-    if (!ftpLatest || !ftpLatest.vehicleRegNo) {
+    // If not in memory yet AND not explicitly cleared, do an active sync directly from active Device Config FTP
+    if ((!ftpLatest || !ftpLatest.vehicleRegNo) && gateVehicleClearedAt === 0) {
       try {
         const synced = await ftpAnprWatcher.syncLatestExisting();
         if (synced && synced.vehicleRegNo) {
@@ -1329,18 +1442,52 @@ app.get('/api/gate/latest-vehicle', async (req, res) => {
 
     if (ftpLatest && ftpLatest.vehicleRegNo) {
       const evUrl = ftpLatest.imageUrl || ftpLatest.evidenceImageUrl || (ftpLatest.fileName ? `/snapshots/${ftpLatest.fileName}` : '');
+      const statusInfo = ftpAnprWatcher.getStatus();
+      let enrichedMatch = ftpLatest.matchedVehicle;
+      if (!enrichedMatch || !enrichedMatch.partyName) {
+        try {
+          const clean = ftpLatest.vehicleRegNo.replace(/\s+/g, '').toUpperCase();
+          const [wbRows] = await pool.query(
+            `SELECT party_name, cultivator_name, driver_name, material, mobile_no, vehicle_type, quality_grade
+             FROM weighbridge_sessions
+             WHERE REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
+             ORDER BY created_at DESC LIMIT 1`,
+            [clean]
+          );
+          if (wbRows && wbRows.length > 0) {
+            const w = wbRows[0];
+            enrichedMatch = {
+              make: w.party_name || enrichedMatch?.make || 'Commercial',
+              model: w.material || enrichedMatch?.model || 'Cotton Vehicle',
+              driverName: w.driver_name || w.cultivator_name || enrichedMatch?.driverName || '',
+              driverPhone: w.mobile_no || enrichedMatch?.driverPhone || '',
+              partyName: w.party_name || '',
+              product: w.material || '',
+              vehicleType: w.vehicle_type || '',
+              qualityGrade: w.quality_grade || '',
+            };
+          }
+        } catch (e) {}
+      }
+
       return res.json({
         ...ftpLatest,
+        ftpDir: ftpLatest.ftpDir || statusInfo.remoteDir,
+        ftpHost: ftpLatest.ftpHost || statusInfo.host,
         imageUrl: evUrl,
-        evidenceImageUrl: evUrl
+        evidenceImageUrl: evUrl,
+        matchedVehicle: enrichedMatch,
       });
     }
 
     // 2. Check in-memory gate cache if manually updated
     if (latestGateVehicleCache && latestGateVehicleCache.vehicleRegNo) {
+      const statusInfo = ftpAnprWatcher.getStatus();
       return res.json({
         success: true,
-        ...latestGateVehicleCache
+        ...latestGateVehicleCache,
+        ftpDir: latestGateVehicleCache.ftpDir || statusInfo.remoteDir,
+        ftpHost: latestGateVehicleCache.ftpHost || statusInfo.host,
       });
     }
 
@@ -1443,32 +1590,85 @@ app.post('/api/gate/ftp-sync-now', async (req, res) => {
   }
 });
 
-// POST /api/gate/latest-vehicle (Pushed by Gate Monitor when camera detects a plate)
+// POST /api/gate/latest-vehicle (Pushed by Gate Monitor when camera detects or operator confirms a plate)
 app.post('/api/gate/latest-vehicle', async (req, res) => {
   try {
-    const { vehicleRegNo, confidence = 0.95, source = 'Gate Entry ANPR Camera', cameraId = 'cam_gate_1', imageUrl = '' } = req.body;
+    const {
+      vehicleRegNo,
+      confidence = 0.96,
+      source = 'Gate Entry ANPR Camera',
+      cameraId = 'cam_gate_1',
+      imageUrl = '',
+      imageData = '',
+      saveToFtp = true,
+    } = req.body;
+
     if (!vehicleRegNo) {
       return res.status(400).json({ error: 'vehicleRegNo is required' });
     }
 
-    const cleanPlate = vehicleRegNo.replace(/\s+/g, '').toUpperCase();
-    const event_id = `evt_GATE_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+    const cleanPlate = vehicleRegNo.replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    gateVehicleClearedAt = 0;
 
-    try {
-      await pool.query(
-        `INSERT INTO anpr_events 
-         (event_id, plant_id, camera_id, vehicle_reg_no, confidence, source, status, timestamp)
-         VALUES (?, 'plant_001', ?, ?, ?, ?, 'confirmed', NOW())`,
-        [event_id, cameraId, cleanPlate, confidence, source]
+    // Resolve image buffer from base64 payload, existing local snapshot URL, or live FFmpeg frame from Gate 1 camera
+    let frameBuffer = null;
+    if (typeof imageData === 'string' && imageData.length > 20) {
+      const stripped = imageData.replace(/^data:image\/\w+;base64,/, '');
+      if (stripped.length > 16) frameBuffer = Buffer.from(stripped, 'base64');
+    } else if (typeof imageUrl === 'string' && imageUrl.startsWith('data:image/')) {
+      const stripped = imageUrl.replace(/^data:image\/\w+;base64,/, '');
+      if (stripped.length > 16) frameBuffer = Buffer.from(stripped, 'base64');
+    } else if (typeof imageUrl === 'string' && imageUrl.startsWith('/snapshots/')) {
+      const localSnap = path.join(snapshotsDir, path.basename(imageUrl));
+      if (fs.existsSync(localSnap)) frameBuffer = fs.readFileSync(localSnap);
+    }
+
+    if (!frameBuffer && saveToFtp) {
+      try {
+        const target = (await resolveCameraStreamTarget(cameraId)) || (await resolveCameraStreamTarget('cam1'));
+        if (target?.rtspUrl) {
+          frameBuffer = await ffmpegStreamService.captureSnapshotJpeg(target.slug, target.rtspUrl, 3000);
+        }
+      } catch (snapErr) {
+        console.warn('[Gate Latest] Live camera frame capture skipped:', snapErr.message);
+      }
+    }
+
+    // Minimal valid 1x1 JPEG fallback so FTP always receives `unnamed_<vehicleno>_<timestamp>.jpg` even if camera snapshot is offline
+    if (!frameBuffer && saveToFtp) {
+      frameBuffer = Buffer.from(
+        '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+        'base64'
       );
-    } catch (dbErr) {
-      console.warn('Could not insert to anpr_events, keeping in cache:', dbErr.message);
+    }
+
+    let ftpSavedInfo = null;
+    if (saveToFtp) {
+      ftpSavedInfo = await ftpAnprWatcher.saveGateDetectionToFtp({
+        vehicleRegNo: cleanPlate,
+        imageBuffer: frameBuffer,
+        confidence,
+        source,
+        cameraId,
+      });
+    } else {
+      const event_id = `evt_GATE_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+      try {
+        await pool.query(
+          `INSERT INTO anpr_events 
+           (event_id, plant_id, camera_id, vehicle_reg_no, confidence, source, status, timestamp)
+           VALUES (?, 'plant_001', ?, ?, ?, ?, 'confirmed', NOW())`,
+          [event_id, cameraId, cleanPlate, confidence, source]
+        );
+      } catch (dbErr) {
+        console.warn('Could not insert to anpr_events, keeping in cache:', dbErr.message);
+      }
     }
 
     let matched = null;
     try {
       const [wbRows] = await pool.query(
-        `SELECT party_name, cultivator_name, driver_name, material
+        `SELECT party_name, cultivator_name, driver_name, material, vehicle_type, quality_grade
          FROM weighbridge_sessions
          WHERE REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
          ORDER BY created_at DESC LIMIT 1`,
@@ -1480,11 +1680,13 @@ app.post('/api/gate/latest-vehicle', async (req, res) => {
           model: wbRows[0].material || 'Raw Cotton',
           current_driver: wbRows[0].driver_name || wbRows[0].cultivator_name || 'Driver',
           customer_name: wbRows[0].party_name || '',
-          material: wbRows[0].material || 'Raw Cotton'
+          material: wbRows[0].material || 'Raw Cotton',
+          vehicle_type: wbRows[0].vehicle_type || '',
+          quality_grade: wbRows[0].quality_grade || '',
         };
       } else {
         const [slipRows] = await pool.query(
-          `SELECT party_name, cultivator_name, driver_name, material
+          `SELECT party_name, cultivator_name, driver_name, material, vehicle_type, quality_grade
            FROM weigh_slips
            WHERE REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
            ORDER BY created_at DESC LIMIT 1`,
@@ -1496,7 +1698,9 @@ app.post('/api/gate/latest-vehicle', async (req, res) => {
             model: slipRows[0].material || 'Raw Cotton',
             current_driver: slipRows[0].driver_name || slipRows[0].cultivator_name || 'Driver',
             customer_name: slipRows[0].party_name || '',
-            material: slipRows[0].material || 'Raw Cotton'
+            material: slipRows[0].material || 'Raw Cotton',
+            vehicle_type: slipRows[0].vehicle_type || '',
+            quality_grade: slipRows[0].quality_grade || '',
           };
         }
       }
@@ -1504,27 +1708,45 @@ app.post('/api/gate/latest-vehicle', async (req, res) => {
       console.warn('Gate plate lookup notice:', lookupErr.message);
     }
 
+    const resolvedImg = ftpSavedInfo?.imageUrl || imageUrl || '';
     latestGateVehicleCache = {
       vehicleRegNo: cleanPlate,
       confidence,
       source,
-      imageUrl: imageUrl || '',
-      evidenceImageUrl: imageUrl || '',
-      timestamp: new Date().toISOString(),
+      cameraId,
+      fileName: ftpSavedInfo?.fileName || '',
+      ftpSaved: ftpSavedInfo?.ftpSaved ?? false,
+      ftpHost: ftpSavedInfo?.ftpHost || '',
+      ftpDir: ftpSavedInfo?.ftpDir || '',
+      ftpError: ftpSavedInfo?.ftpError || null,
+      imageUrl: resolvedImg,
+      evidenceImageUrl: resolvedImg,
+      timestamp: ftpSavedInfo?.timestamp || new Date().toISOString(),
       matchedVehicle: matched ? {
         make: matched.make,
         model: matched.model,
         driverName: matched.current_driver,
         partyName: matched.customer_name,
-        product: matched.material
+        product: matched.material,
+        vehicleType: matched.vehicle_type,
+        qualityGrade: matched.quality_grade,
       } : undefined
     };
 
+    if (ftpSavedInfo && ftpAnprWatcher.latestDetection) {
+      ftpAnprWatcher.latestDetection = {
+        ...ftpAnprWatcher.latestDetection,
+        ...latestGateVehicleCache,
+        success: true,
+      };
+    }
+
     res.json({
       success: true,
-      vehicleRegNo: cleanPlate,
-      matchedVehicle: latestGateVehicleCache.matchedVehicle,
-      message: 'Latest gate vehicle updated'
+      ...latestGateVehicleCache,
+      message: ftpSavedInfo?.ftpSaved
+        ? `Gate vehicle updated & saved to FTP (${ftpSavedInfo.fileName})`
+        : 'Latest gate vehicle updated',
     });
   } catch (error) {
     console.error('Post latest gate vehicle error:', error);
@@ -2740,25 +2962,46 @@ app.put('/api/weighbridge/sessions/:id', async (req, res) => {
 
 // ==================== WEIGHBRIDGE CAMERA SNAPSHOTS & FTP SYNC ====================
 
-// Helper: upload files to FTP server
+// Helper: upload files to FTP server (or local directory if configured as local path)
 async function uploadFilesToFtp(files, ftpConfig) {
-  if (!ftpConfig || !ftpConfig.enabled || !ftpConfig.host) {
+  if (!ftpConfig || !ftpConfig.enabled || (!ftpConfig.host && !ftpConfig.remoteDir)) {
     return { enabled: false, message: 'FTP upload disabled or host not configured' };
   }
+  const host = (ftpConfig.host || '').trim();
+  const port = parseInt(ftpConfig.port, 10) || 21;
+  const user = ftpConfig.user || ftpConfig.username || '';
+  const password = ftpConfig.password || '';
+  const remoteDir = ftpConfig.remoteDir || ftpConfig.remote_dir || '/Dharani';
+
+  const looksLikeLocal =
+    ['local', 'filesystem', 'disk'].includes(host.toLowerCase()) ||
+    ((!host || host === 'localhost' || host === '127.0.0.1') && (/^[a-z]:[\\/]/i.test(remoteDir) || /^\\\\/.test(remoteDir)));
+
+  if (looksLikeLocal) {
+    const results = [];
+    try {
+      fs.mkdirSync(remoteDir, { recursive: true });
+      for (const f of files) {
+        fs.copyFileSync(f.localPath, path.join(remoteDir, f.fileName));
+        if (typeof ftpAnprWatcher?.markFileProcessed === 'function') {
+          ftpAnprWatcher.markFileProcessed(f.fileName);
+        }
+        results.push({ fileName: f.fileName, success: true, remotePath: path.join(remoteDir, f.fileName) });
+      }
+      return { enabled: true, success: true, results };
+    } catch (err) {
+      return { enabled: true, success: false, error: err.message };
+    }
+  }
+
   const client = new ftp.Client();
   client.ftp.verbose = false;
   try {
-    const host = ftpConfig.host || process.env.FTP_HOST || 'ftp.activitsol.com';
-    const port = parseInt(ftpConfig.port, 10) || 2121;
-    const user = ftpConfig.user || process.env.FTP_USER || 'demo';
-    const password = ftpConfig.password || process.env.FTP_PASSWORD || 'Password@123';
-    const remoteDir = ftpConfig.remoteDir || process.env.FTP_DIR || '/Dharani';
-
     await client.access({
-      host,
-      port,
-      user,
-      password,
+      host: host || process.env.FTP_HOST || 'ftp.activitsol.com',
+      port: port || 2121,
+      user: user || process.env.FTP_USER || 'demo',
+      password: password || process.env.FTP_PASSWORD || 'Password@123',
       secure: Boolean(ftpConfig.secure),
       timeout: 10000,
     });
@@ -2837,28 +3080,47 @@ app.post('/api/weighbridge/snapshots/upload', async (req, res) => {
       });
     }
 
-    // Check FTP config from company_settings or environment defaults
-    let ftpSummary = { enabled: false, message: 'FTP not enabled in company settings' };
+    // Check active FTP config from Device Config (`ftp_configs`) first, then company_settings, then env defaults
+    let ftpSummary = { enabled: false, message: 'FTP not configured' };
     try {
-      const [rows] = await pool.query('SELECT weighbridge_defaults FROM company_settings LIMIT 1');
-      let defaults = null;
-      if (rows.length > 0 && rows[0].weighbridge_defaults) {
-        defaults = typeof rows[0].weighbridge_defaults === 'string'
-          ? JSON.parse(rows[0].weighbridge_defaults)
-          : rows[0].weighbridge_defaults;
+      let ftpConfig = null;
+      const [ftpRows] = await pool.query(
+        'SELECT * FROM ftp_configs ORDER BY is_active DESC, updated_at DESC, created_at ASC LIMIT 1'
+      ).catch(() => [[]]);
+
+      if (ftpRows && ftpRows.length > 0) {
+        const fc = ftpRows[0];
+        ftpConfig = {
+          host: fc.host,
+          port: fc.port,
+          user: fc.username,
+          password: fc.password,
+          secure: Boolean(fc.secure),
+          enabled: true,
+          remoteDir: fc.remote_dir || '/Dharani',
+        };
       }
 
-      const ftpConfig = (defaults && defaults.ftp && defaults.ftp.enabled)
-        ? defaults.ftp
-        : {
-            host: process.env.FTP_HOST || 'ftp.activitsol.com',
-            port: parseInt(process.env.FTP_PORT || '2121', 10),
-            user: process.env.FTP_USER || 'demo',
-            password: process.env.FTP_PASSWORD || 'Password@123',
-            secure: false,
-            enabled: true,
-            remoteDir: process.env.FTP_DIR || '/Dharani'
-          };
+      if (!ftpConfig) {
+        const [rows] = await pool.query('SELECT weighbridge_defaults FROM company_settings LIMIT 1');
+        let defaults = null;
+        if (rows.length > 0 && rows[0].weighbridge_defaults) {
+          defaults = typeof rows[0].weighbridge_defaults === 'string'
+            ? JSON.parse(rows[0].weighbridge_defaults)
+            : rows[0].weighbridge_defaults;
+        }
+        ftpConfig = (defaults && defaults.ftp && defaults.ftp.enabled)
+          ? defaults.ftp
+          : {
+              host: process.env.FTP_HOST || 'ftp.activitsol.com',
+              port: parseInt(process.env.FTP_PORT || '2121', 10),
+              user: process.env.FTP_USER || 'demo',
+              password: process.env.FTP_PASSWORD || 'Password@123',
+              secure: false,
+              enabled: true,
+              remoteDir: process.env.FTP_DIR || '/Dharani'
+            };
+      }
 
       if (ftpConfig && ftpConfig.enabled) {
         ftpSummary = await uploadFilesToFtp(savedFiles, ftpConfig);
@@ -3926,6 +4188,8 @@ app.post('/api/ftp-configs', async (req, res) => {
         b.purpose || 'anpr_snapshots'
       ]
     );
+    await ftpAnprWatcher.reloadConfigFromDb(true);
+    ftpAnprWatcher.poll(false).catch(() => {});
     res.status(201).json({ success: true, id });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -3958,6 +4222,8 @@ app.put('/api/ftp-configs/:id', async (req, res) => {
         req.params.id
       ]
     );
+    await ftpAnprWatcher.reloadConfigFromDb(true);
+    ftpAnprWatcher.poll(false).catch(() => {});
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -3967,6 +4233,7 @@ app.put('/api/ftp-configs/:id', async (req, res) => {
 app.delete('/api/ftp-configs/:id', async (req, res) => {
   try {
     await pool.query('DELETE FROM ftp_configs WHERE id = ?', [req.params.id]);
+    await ftpAnprWatcher.reloadConfigFromDb(true);
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -3977,6 +4244,8 @@ app.post('/api/ftp-configs/:id/activate', async (req, res) => {
   try {
     await pool.query('UPDATE ftp_configs SET is_active = 0');
     await pool.query('UPDATE ftp_configs SET is_active = 1 WHERE id = ?', [req.params.id]);
+    await ftpAnprWatcher.reloadConfigFromDb(true);
+    ftpAnprWatcher.poll(false).catch(() => {});
     res.json({ success: true, message: 'FTP server profile set as primary' });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -3985,8 +4254,25 @@ app.post('/api/ftp-configs/:id/activate', async (req, res) => {
 
 app.post('/api/ftp-configs/test', async (req, res) => {
   const { host = 'ftp.activitsol.com', port, username = 'demo', password = 'Password@123', secure = false, remote_dir = '/Dharani' } = req.body;
-  if (!host) {
-    return res.status(400).json({ success: false, error: 'FTP Host is required' });
+  const trimmedHost = (host || '').trim();
+  const dir = (remote_dir || '/Dharani').trim();
+  if (!trimmedHost && !dir) {
+    return res.status(400).json({ success: false, error: 'FTP Host or folder path is required' });
+  }
+
+  // Support local folder FTP testing
+  if (ftpAnprWatcher.isLocalDirectoryConfig({ host: trimmedHost, remoteDir: dir })) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const entries = fs.readdirSync(dir);
+      const parsedCount = entries.filter((f) => ftpAnprWatcher.parseFileName(f)).length;
+      return res.json({
+        success: true,
+        message: `Local FTP folder verified (${dir}): ${entries.length} files (${parsedCount} ANPR vehicle images recognized).`,
+      });
+    } catch (err) {
+      return res.status(500).json({ success: false, error: `Local FTP folder error: ${err.message}` });
+    }
   }
 
   const client = new ftp.Client();
@@ -3994,7 +4280,7 @@ app.post('/api/ftp-configs/test', async (req, res) => {
   try {
     const effectivePort = parseInt(port, 10) || 2121;
     await client.access({
-      host,
+      host: trimmedHost,
       port: effectivePort,
       user: username,
       password,
@@ -4002,14 +4288,15 @@ app.post('/api/ftp-configs/test', async (req, res) => {
       timeout: 8000,
     });
 
-    if (remote_dir && remote_dir !== '/' && remote_dir !== '.') {
-      await client.ensureDir(remote_dir);
+    if (dir && dir !== '/' && dir !== '.') {
+      await client.ensureDir(dir);
     }
     const list = await client.list();
+    const parsedCount = list.filter((i) => !i.isDirectory && ftpAnprWatcher.parseFileName(i.name)).length;
     client.close();
     res.json({
       success: true,
-      message: `Connected successfully to FTP server ${host}:${effectivePort}! Directory verified (${list.length} files found).`,
+      message: `Connected to FTP ${trimmedHost}:${effectivePort} (${dir})! ${list.length} files found (${parsedCount} ANPR vehicle images recognized).`,
     });
   } catch (err) {
     client.close();

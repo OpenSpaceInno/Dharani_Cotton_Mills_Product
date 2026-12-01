@@ -56,144 +56,122 @@ export function LiveANPRDetector({
     };
   }, [onRegisterCapture, cameraId]);
 
-  // Capture frame from video element
+  // Capture frame from video element (returns null on cross-origin or unready elements)
   const captureFrame = useCallback((): string | null => {
     if (!videoElement || !canvasRef.current) return null;
 
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
+    try {
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
 
-    // Set canvas size to match video (reduced for smaller payload)
-    const targetWidth = 640; // Reduced from full resolution
-    const targetHeight = 480;
-
-    canvas.width = targetWidth;
-    canvas.height = targetHeight;
-
-    // Draw current video frame to canvas
-    ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
-
-    // Convert to base64 image with lower quality for smaller size
-    return canvas.toDataURL('image/jpeg', 0.5); // 50% quality
+      const targetWidth = 640;
+      const targetHeight = 480;
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
+      return canvas.toDataURL('image/jpeg', 0.65);
+    } catch {
+      return null;
+    }
   }, [videoElement]);
 
-  // Process frame for ANPR
-  const processFrame = useCallback(async () => {
-    if (!enabled || isProcessing || !videoElement) return;
+  // Process frame for ANPR (uses captured frame or server-side FFmpeg Gate 1 snapshot fallback)
+  const processFrame = useCallback(async (isAutoTick = false) => {
+    if (!enabled || isProcessing) return;
 
-    // Check if media element is actually ready
+    const camKey = String(cameraId || '').toLowerCase();
+    const isGate1Cam = camKey.includes('gate_1') || camKey === 'cam1' || camKey === 'cam_gate_1';
+
+    let elementReady = false;
     if (videoElement instanceof HTMLVideoElement) {
-      if (videoElement.paused || videoElement.readyState < 2 || videoElement.videoWidth === 0) {
-        console.log(`[${cameraId}] Video not ready for capture`);
-        return;
-      }
+      elementReady = !videoElement.paused && videoElement.readyState >= 2 && videoElement.videoWidth > 0;
     } else if (videoElement instanceof HTMLImageElement) {
-      if (!videoElement.complete || videoElement.naturalWidth === 0) {
-        console.log(`[${cameraId}] MJPEG image not ready for capture`);
-        return;
-      }
+      elementReady = videoElement.complete && videoElement.naturalWidth > 0;
     }
 
     try {
       setIsProcessing(true);
+      const frameData = elementReady ? captureFrame() : null;
 
-      console.log(`[${cameraId}] Capturing frame from live video...`);
+      if (frameData) {
+        const response = await fetch(frameData);
+        const blob = await response.blob();
+        const formData = new FormData();
+        formData.append('image', blob, 'frame.jpg');
+        formData.append('camera_id', cameraId);
 
-      // Capture current frame
-      const frameData = captureFrame();
-      if (!frameData) {
-        console.log(`[${cameraId}] Failed to capture frame`);
-        return;
-      }
+        const result = await api.detectPlate(formData);
+        if (result.success && result.plates && result.plates.length > 0) {
+          const detection = result.plates[0];
+          const now = Date.now();
+          if (lastDetection && lastDetection.plate === detection.plate && now - lastDetection.timestamp < 8000) {
+            return;
+          }
 
-      console.log(`[${cameraId}] Frame captured (${Math.round(frameData.length / 1024)}KB), sending to ANPR API...`);
+          setLastDetection({ plate: detection.plate, confidence: detection.confidence, timestamp: now });
+          setDetectionCount(prev => prev + 1);
+          onPlateDetected(detection.plate, detection.confidence, frameData || undefined);
 
-      // Convert base64 to blob
-      const response = await fetch(frameData);
-      const blob = await response.blob();
-
-      // Create FormData for API
-      const formData = new FormData();
-      formData.append('image', blob, 'frame.jpg');
-      formData.append('camera_id', cameraId);
-
-      // Send to ANPR API
-      const result = await api.detectPlate(formData);
-
-      console.log(`[${cameraId}] ANPR result:`, result);
-
-      if (result.success && result.plates && result.plates.length > 0) {
-        const detection = result.plates[0];
-        const now = Date.now();
-
-        console.log(`[${cameraId}] Plate detected: ${detection.plate} (${(detection.confidence * 100).toFixed(1)}%)`);
-
-        // Avoid duplicate detections (within 5 seconds)
-        if (lastDetection &&
-          lastDetection.plate === detection.plate &&
-          now - lastDetection.timestamp < 5000) {
-          console.log(`[${cameraId}] Duplicate detection ignored`);
+          if (!isAutoTick) {
+            toast.success("License Plate Detected!", {
+              description: `${detection.plate} - ${(detection.confidence * 100).toFixed(1)}% confidence`,
+            });
+          }
           return;
         }
-
-        // Update state
-        setLastDetection({
-          plate: detection.plate,
-          confidence: detection.confidence,
-          timestamp: now,
-        });
-        setDetectionCount(prev => prev + 1);
-
-        // Notify parent component (this will update the textbox & snapshot evidence)
-        onPlateDetected(detection.plate, detection.confidence, frameData || undefined);
-
-        // Show toast notification
-        toast.success("License Plate Detected!", {
-          description: `${detection.plate} - ${(detection.confidence * 100).toFixed(1)}% confidence`,
-        });
-
-        console.log(`[${cameraId}] Plate sent to textbox: ${detection.plate}`);
-      } else {
-        console.log(`[${cameraId}] No plates detected in frame`);
+      } else if (isGate1Cam) {
+        // Server-side FFmpeg snapshot ANPR fallback (works cleanly even on direct RTSP/MJPEG streams)
+        const scanRes = await api.autoScanGateCamera(cameraId);
+        if (scanRes.success && scanRes.detected && scanRes.vehicleRegNo) {
+          const now = Date.now();
+          if (lastDetection && lastDetection.plate === scanRes.vehicleRegNo && now - lastDetection.timestamp < 8000) {
+            return;
+          }
+          setLastDetection({
+            plate: scanRes.vehicleRegNo,
+            confidence: scanRes.confidence || 0.96,
+            timestamp: now,
+          });
+          setDetectionCount(prev => prev + 1);
+          onPlateDetected(scanRes.vehicleRegNo, scanRes.confidence || 0.96, scanRes.imageUrl);
+          return;
+        }
       }
     } catch (error) {
-      console.error(`[${cameraId}] ANPR processing error:`, error);
-      // Don't show error toast to avoid spam
+      if (!isAutoTick) {
+        console.error(`[${cameraId}] ANPR processing error:`, error);
+      }
     } finally {
       setIsProcessing(false);
     }
   }, [enabled, isProcessing, videoElement, captureFrame, cameraId, lastDetection, onPlateDetected]);
 
-  // Start/stop processing based on enabled state
+  // Automatic Gate 1 scanning every 4.5s + manual trigger support
   useEffect(() => {
-    if (!enabled || !videoElement) {
+    if (!enabled) {
       if (processingIntervalRef.current) {
         clearInterval(processingIntervalRef.current);
         processingIntervalRef.current = null;
-        console.log(`[${cameraId}] ANPR detection stopped`);
       }
       return;
     }
 
-    console.log(`[${cameraId}] ANPR detection started - capturing frames every 2 seconds`);
-    console.log(`[${cameraId}] Video element ready:`, {
-      width: videoElement.videoWidth,
-      height: videoElement.videoHeight,
-      readyState: videoElement.readyState,
-      paused: videoElement.paused,
-    });
+    const camKey = String(cameraId || '').toLowerCase();
+    const isGate1Cam = camKey.includes('gate_1') || camKey === 'cam1' || camKey === 'cam_gate_1';
+    if (!isGate1Cam) return;
 
-    // Frame capture is available on-demand via manual capture or slow monitoring
-    // We do not spam the API every 2s since hardware camera performs onboard ANPR to FTP
+    processingIntervalRef.current = setInterval(() => {
+      processFrame(true);
+    }, 4500);
+
     return () => {
       if (processingIntervalRef.current) {
         clearInterval(processingIntervalRef.current);
-        console.log(`[${cameraId}] ANPR detection stopped`);
+        processingIntervalRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, videoElement, cameraId]);
+  }, [enabled, cameraId, processFrame]);
 
   if (!enabled) return null;
 
