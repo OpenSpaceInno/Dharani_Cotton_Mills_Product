@@ -1,117 +1,177 @@
-import { useState, useEffect } from 'react';
-import { useDispatchApproval } from './useDispatchApproval';
-import { useTripTracking } from './useTripTracking';
-import { useLoadingBays } from './useLoadingBays';
+import { useState, useEffect, useCallback } from 'react';
+import { api } from '@/lib/api';
+
+export interface DashboardScale {
+  liveWeight: number;
+  unit: string;
+  stable: boolean;
+  zero: boolean;
+  serialConnected: boolean;
+  port: string;
+  model: string;
+}
+
+export interface PendingQueueItem {
+  sessionId: string;
+  transactionNo: number;
+  vehicleNo: string;
+  partyName: string;
+  material: string;
+  firstWeight: number;
+  firstWeightTime: string;
+  waitMinutes: number;
+}
+
+export interface ProductBreakdownItem {
+  product: string;
+  count: number;
+  netKg: number;
+}
+
+export interface GateScanItem {
+  id: string | number;
+  event_id?: string;
+  camera_id?: string;
+  vehicle_reg_no?: string;
+  direction?: string;
+  confidence?: string | number;
+  status?: string;
+  created_at?: string;
+}
 
 export interface DashboardStats {
-  activeVehicles: number;
-  todayDispatches: number;
-  pendingApprovals: number;
-  activeAlerts: number;
-  activeTrips: number;
-  completedTrips: number;
-  delayedTrips: number;
-  baysAvailable: number;
-  baysLoading: number;
-  baysUnderMaintenance: number;
-  totalBays: number;
-  bayUtilization: number;
+  todayTransactions: number;
+  completedWeighments: number;
+  pendingSecondWeight: number;
+  pendingFirstWeight: number;
+  gateScansToday: number;
+  camerasOnline: number;
+  totalCameras: number;
+  totalWeightMT: number;
+  totalGrossKg: number;
+  totalNetKg: number;
+  totalCharges: number;
 }
 
-export interface OperationalData {
+export interface HourlyActivityData {
   hour: string;
-  dispatches: number;
-  loads: number;
-  exits: number;
-}
-
-export interface BayUtilizationData {
-  name: string;
-  utilization: number;
-  status: string;
+  weighments: number;
+  gateReads: number;
 }
 
 export const useDashboard = () => {
-  const { pendingDispatches } = useDispatchApproval();
-  const { activeTrips } = useTripTracking();
-  const { bays } = useLoadingBays();
-  
   const [stats, setStats] = useState<DashboardStats>({
-    activeVehicles: 0,
-    todayDispatches: 0,
-    pendingApprovals: 0,
-    activeAlerts: 0,
-    activeTrips: 0,
-    completedTrips: 0,
-    delayedTrips: 0,
-    baysAvailable: 0,
-    baysLoading: 0,
-    baysUnderMaintenance: 0,
-    totalBays: 0,
-    bayUtilization: 0,
+    todayTransactions: 0,
+    completedWeighments: 0,
+    pendingSecondWeight: 0,
+    pendingFirstWeight: 0,
+    gateScansToday: 0,
+    camerasOnline: 2,
+    totalCameras: 2,
+    totalWeightMT: 0,
+    totalGrossKg: 0,
+    totalNetKg: 0,
+    totalCharges: 0,
   });
 
-  const [operationalData, setOperationalData] = useState<OperationalData[]>([]);
-  const [bayUtilizationData, setBayUtilizationData] = useState<BayUtilizationData[]>([]);
+  const [scale, setScale] = useState<DashboardScale>({
+    liveWeight: 0,
+    unit: 'kg',
+    stable: true,
+    zero: true,
+    serialConnected: true,
+    port: 'COM3',
+    model: 'Ventek VMS-WB',
+  });
+
+  const [pendingQueue, setPendingQueue] = useState<PendingQueueItem[]>([]);
+  const [productBreakdown, setProductBreakdown] = useState<ProductBreakdownItem[]>([]);
+  const [recentScans, setRecentScans] = useState<GateScanItem[]>([]);
+  const [hourlyData, setHourlyData] = useState<HourlyActivityData[]>([]);
+  const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
+  const [systemHealth, setSystemHealth] = useState<any>({
+    camerasOnline: 2,
+    totalCameras: 2,
+    cloudSyncEnabled: true,
+    lastCloudSync: null,
+    auditCountToday: 0,
+  });
+  const [loading, setLoading] = useState<boolean>(true);
+
+  const fetchDashboardData = useCallback(async () => {
+    try {
+      setLoading(true);
+      const res = await api.getDashboardSummary().catch(() => null);
+
+      if (res) {
+        if (res.scale) {
+          setScale({
+            liveWeight: Number(res.scale.liveWeight || 0),
+            unit: res.scale.unit || 'kg',
+            stable: Boolean(res.scale.stable),
+            zero: Boolean(res.scale.zero),
+            serialConnected: Boolean(res.scale.serialConnected),
+            port: res.scale.port || 'COM3',
+            model: res.scale.model || 'VMS-WB',
+          });
+        }
+
+        if (res.weighbridge) {
+          setStats({
+            todayTransactions: res.weighbridge.totalSessions || 0,
+            completedWeighments: res.weighbridge.completedCount || 0,
+            pendingSecondWeight: res.weighbridge.pending2ndCount || 0,
+            pendingFirstWeight: 0,
+            gateScansToday: res.gate?.totalScans || 0,
+            camerasOnline: res.system?.camerasOnline || 2,
+            totalCameras: res.system?.totalCameras || 2,
+            totalWeightMT: res.weighbridge.totalNetMT || 0,
+            totalGrossKg: res.weighbridge.totalGrossKg || 0,
+            totalNetKg: res.weighbridge.totalNetKg || 0,
+            totalCharges: res.weighbridge.totalCharges || 0,
+          });
+
+          setPendingQueue(Array.isArray(res.weighbridge.pendingQueue) ? res.weighbridge.pendingQueue : []);
+          setProductBreakdown(Array.isArray(res.weighbridge.productBreakdown) ? res.weighbridge.productBreakdown : []);
+          setRecentTransactions(Array.isArray(res.weighbridge.recentTransactions) ? res.weighbridge.recentTransactions : []);
+        }
+
+        if (res.gate) {
+          setRecentScans(Array.isArray(res.gate.recentScans) ? res.gate.recentScans : []);
+        }
+
+        if (res.system) {
+          setSystemHealth(res.system);
+        }
+
+        if (Array.isArray(res.hourlyActivity)) {
+          setHourlyData(res.hourlyActivity);
+        }
+      }
+    } catch (e) {
+      console.warn('Dashboard fetch error:', e);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    // Calculate real-time statistics
-    const pendingCount = pendingDispatches.filter(d => d.status === 'pending').length;
-    const approvedToday = pendingDispatches.filter(d => d.status === 'approved').length;
-    const activeTripsCount = activeTrips.filter(t => t.status === 'active').length;
-    const completedTripsCount = activeTrips.filter(t => t.status === 'completed').length;
-    const delayedTripsCount = activeTrips.filter(t => t.status === 'delayed').length;
-    
-    const availableBays = bays.filter(b => b.status === 'available').length;
-    const loadingBays = bays.filter(b => b.status === 'loading').length;
-    const maintenanceBays = bays.filter(b => b.status === 'maintenance').length;
-    const totalBays = bays.length;
-    const utilization = totalBays > 0 ? ((loadingBays / totalBays) * 100) : 0;
-
-    setStats({
-      activeVehicles: activeTripsCount + loadingBays,
-      todayDispatches: approvedToday + activeTripsCount + completedTripsCount,
-      pendingApprovals: pendingCount,
-      activeAlerts: delayedTripsCount + (pendingCount > 5 ? 1 : 0),
-      activeTrips: activeTripsCount,
-      completedTrips: completedTripsCount,
-      delayedTrips: delayedTripsCount,
-      baysAvailable: availableBays,
-      baysLoading: loadingBays,
-      baysUnderMaintenance: maintenanceBays,
-      totalBays,
-      bayUtilization: Math.round(utilization),
-    });
-
-    // Generate hourly operational data for the last 8 hours
-    const now = new Date();
-    const hourlyData: OperationalData[] = [];
-    for (let i = 7; i >= 0; i--) {
-      const hour = new Date(now.getTime() - i * 60 * 60 * 1000);
-      const hourStr = hour.getHours().toString().padStart(2, '0') + ':00';
-      hourlyData.push({
-        hour: hourStr,
-        dispatches: Math.floor(Math.random() * 10) + 3,
-        loads: Math.floor(Math.random() * 8) + 2,
-        exits: Math.floor(Math.random() * 9) + 2,
-      });
-    }
-    setOperationalData(hourlyData);
-
-    // Generate bay utilization data
-    const bayData: BayUtilizationData[] = bays.map(bay => ({
-      name: bay.name,
-      utilization: bay.status === 'loading' ? Math.floor(Math.random() * 30) + 70 :
-                   bay.status === 'quality_check' ? Math.floor(Math.random() * 20) + 40 :
-                   bay.status === 'available' ? Math.floor(Math.random() * 10) : 0,
-      status: bay.status,
-    }));
-    setBayUtilizationData(bayData);
-  }, [pendingDispatches, activeTrips, bays]);
+    fetchDashboardData();
+    // Live polling every 5 seconds for real-time scale & queue updates
+    const interval = setInterval(fetchDashboardData, 5000);
+    return () => clearInterval(interval);
+  }, [fetchDashboardData]);
 
   return {
     stats,
-    operationalData,
-    bayUtilizationData,
+    scale,
+    pendingQueue,
+    productBreakdown,
+    recentScans,
+    hourlyData,
+    recentTransactions,
+    systemHealth,
+    loading,
+    refresh: fetchDashboardData,
   };
 };

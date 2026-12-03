@@ -7,12 +7,12 @@ const STORAGE_KEY_COMPANY = 'rmc_company_settings';
 
 const defaultCompany: CompanySettings = {
   id: 'default_company',
-  companyName: 'Dharani Cottons',
-  firmName: 'DHARANI COTTON MILLS',
-  plantName: 'Plant 1 - Main Batching Yard',
+  companyName: 'Dharani Cotton Mills',
+  firmName: 'Dharani Cotton Mills',
+  plantName: 'Plant 1 - Main Yard',
   plantCode: 'PLANT_001',
-  tagline: 'Certified Electronic Weighbridge & Automated Concrete Dispatch',
-  logoUrl: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" width="200" height="60"><rect width="200" height="60" rx="8" fill="%230f172a"/><path d="M20 18 h16 v24 h-16 z" fill="%230d9488"/><circle cx="28" cy="30" r="5" fill="%23ffffff"/><text x="46" y="28" fill="%23ffffff" font-family="Arial, sans-serif" font-weight="900" font-size="14" letter-spacing="1">DHARANI</text><text x="46" y="44" fill="%232dd4bf" font-family="Arial, sans-serif" font-weight="700" font-size="10" letter-spacing="1.5">COTTON MILLS</text></svg>',
+  tagline: 'Certified Electronic Weighbridge & Industrial Cotton Management',
+  logoUrl: '/logo.png',
   address: 'Vikarabad',
   city: 'Hyderabad',
   state: 'Telangana',
@@ -61,7 +61,7 @@ const defaultCompany: CompanySettings = {
     },
   },
   invoiceTerms: '1. Payment due within 15 days of invoice date. 2. Interest @ 18% p.a. charged on overdue bills. 3. Subject to Pune jurisdiction.',
-  weighSlipNotes: 'Certified under Legal Metrology Act. Scale calibrated and stamped by Govt. Inspector. Computer generated electronic ticket requires no manual stamp.',
+  weighSlipNotes: 'Computer generated electronic ticket.',
 };
 
 interface CompanyContextType {

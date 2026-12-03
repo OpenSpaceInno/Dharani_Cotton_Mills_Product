@@ -7,6 +7,7 @@
  */
 
 import { WeighSlip } from '@/types/weighbridge';
+import { formatToDDMMYYYY, formatToHHMMSS } from '@/utils/dateTimeFormatters';
 
 interface ImageAsset {
   name: string;
@@ -350,9 +351,8 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
   curY += 14;
 
   const phone = company?.phone || slip.phoneNo || '+91 20 2712 8899';
-  const license = company?.weighbridgeLicense || 'WB/2026/RMC-449';
   const gstin = company?.gstin || '27AAAAA0000A1Z5';
-  const subInfo = `Phone: ${phone}   |   License: ${license}   |   GSTIN: ${gstin}`;
+  const subInfo = `Phone: ${phone}   |   GSTIN: ${gstin}`;
 
   doc.text(subInfo, margin, curY + 8, {
     font: '/F3',
@@ -362,32 +362,13 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
     width: contentWidth,
   });
 
-  // Scale specs on top-right
-  const scaleModel = company?.scaleModel || 'VENTEK VMS-WB';
-  const scaleCap = company?.scaleCapacity || '50,000 kg (50 MT)';
-  doc.text(`Model: ${scaleModel}`, margin + contentWidth - 140, margin + 42, {
-    font: '/F1',
-    size: 7.5,
-    color: [71, 85, 105],
-  });
-  doc.text(`Cap: ${scaleCap}`, margin + contentWidth - 140, margin + 53, {
-    font: '/F1',
-    size: 7.5,
-    color: [71, 85, 105],
-  });
-  doc.text('ACCURACY CLASS III', margin + contentWidth - 140, margin + 65, {
-    font: '/F2',
-    size: 7.5,
-    color: [17, 94, 89],
-  });
-
   curY += 16;
   doc.line(margin + 16, curY, margin + contentWidth - 16, curY, [203, 213, 225], 0.75);
   curY += 8;
 
   // 3. Security Verification Strip
   doc.rect(margin + 16, curY, contentWidth - 32, 18, [241, 245, 249], [203, 213, 225], 0.75);
-  doc.text('[ LEGAL METROLOGY CERTIFIED WEIGHBRIDGE ]', margin + 24, curY + 12, {
+  doc.text('[ ELECTRONIC WEIGHBRIDGE SYSTEM ]', margin + 24, curY + 12, {
     font: '/F2',
     size: 7.5,
     color: [15, 23, 42],
@@ -409,16 +390,17 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
   // 5. Two-column Metadata Box
   const gridX = margin + 16;
   const gridW = contentWidth - 32;
-  const gridH = 148;
+  const gridH = 156;
   doc.rect(gridX, curY, gridW, gridH, [248, 250, 252], [203, 213, 225], 0.75);
 
   const colW = gridW / 2;
-  const rowH = 17;
+  const rowH = 16;
   const leftX = gridX + 10;
   const rightX = gridX + colW + 10;
 
   const leftFields = [
     { label: 'Vehicle No:', val: slip.vehicleNo || slip.vehicleRegNo || '-', isBadge: true },
+    { label: 'Vehicle Type:', val: slip.vehicleType || '-' },
     { label: 'Party Name:', val: slip.partyName || '-' },
     { label: 'Product:', val: slip.product || slip.material || '-' },
     { label: 'Status:', val: (slip.status || 'Inward').toUpperCase(), isStatus: true },
@@ -432,6 +414,7 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
     { label: 'Charges:', val: slip.charges ? `Rs. ${Number(slip.charges).toLocaleString()}` : '-' },
     { label: 'Rate:', val: slip.rate ? `Rs. ${Number(slip.rate).toLocaleString()}` : '-' },
     { label: 'Moisture:', val: slip.moisture ? `${slip.moisture} %` : '-' },
+    { label: 'Quality:', val: slip.quality || '-' },
     { label: 'ChessNo:', val: slip.chessNo || '-' },
     { label: 'ChessName:', val: slip.chessName || '-' },
     { label: 'ChessAmount:', val: slip.chessAmount ? `Rs. ${Number(slip.chessAmount).toLocaleString()}` : '-' },
@@ -439,7 +422,7 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
     { label: 'MobileNo:', val: slip.mobileNo || '-' },
   ];
 
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 9; i++) {
     const rowY = curY + 6 + i * rowH;
 
     // Left Column Item
@@ -454,7 +437,7 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
     } else {
       doc.text(lf.val, leftX + 75, rowY + 11, { font: '/F1', size: 8, color: [15, 23, 42] });
     }
-    if (i < 7) {
+    if (i < 8) {
       doc.line(leftX, rowY + rowH - 1, leftX + colW - 20, rowY + rowH - 1, [226, 232, 240], 0.5);
     }
 
@@ -462,7 +445,7 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
     const rf = rightFields[i];
     doc.text(rf.label, rightX, rowY + 11, { font: '/F2', size: 8, color: [51, 65, 85] });
     doc.text(rf.val, rightX + 70, rowY + 11, { font: '/F1', size: 8, color: [15, 23, 42] });
-    if (i < 7) {
+    if (i < 8) {
       doc.line(rightX, rowY + rowH - 1, rightX + colW - 20, rowY + rowH - 1, [226, 232, 240], 0.5);
     }
   }
@@ -502,8 +485,8 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
   curY += tHeaderH;
 
   // Row 1: 1st Weight
-  const firstDate = slip.firstWeightDate || '19/11/2026';
-  const firstTime = slip.firstWeightTime || '15:19:57';
+  const firstDate = formatToDDMMYYYY(slip.firstWeightDate || slip.firstWeightTime) || '19-11-2026';
+  const firstTime = formatToHHMMSS(slip.firstWeightTime) || '15:19:57';
   const firstKg = `${(slip.firstWeight || 0).toLocaleString()} kg`;
   const firstQtl = `${((slip.firstWeight || 0) / 100).toFixed(2)} Qtl`;
 
@@ -527,8 +510,8 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
 
   // Row 2: 2nd Weight
   const secondWeightKg = slip.secondWeight || 0;
-  const secondDate = secondWeightKg > 0 ? slip.secondWeightDate || '-' : '-';
-  const secondTime = secondWeightKg > 0 ? slip.secondWeightTime || '-' : '-';
+  const secondDate = secondWeightKg > 0 ? (formatToDDMMYYYY(slip.secondWeightDate || slip.secondWeightTime) || '-') : '-';
+  const secondTime = secondWeightKg > 0 ? (formatToHHMMSS(slip.secondWeightTime) || '-') : '-';
   const secondKg = secondWeightKg > 0 ? `${secondWeightKg.toLocaleString()} kg` : '-';
   const secondQtl = secondWeightKg > 0 ? `${(secondWeightKg / 100).toFixed(2)} Qtl` : '-';
 
@@ -552,11 +535,13 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
 
   // Row 3: Nett Weight (Highlighted Row)
   const nettWeightKg =
-    slip.nettWeight !== undefined
-      ? slip.nettWeight
-      : slip.netWeight || Math.abs(secondWeightKg - (slip.firstWeight || 0));
-  const nettKg = `${nettWeightKg.toLocaleString()} kg`;
-  const nettQtl = `${(nettWeightKg / 100).toFixed(2)} Qtl`;
+    secondWeightKg > 0
+      ? (slip.nettWeight !== undefined
+        ? slip.nettWeight
+        : slip.netWeight || Math.abs(secondWeightKg - (slip.firstWeight || 0)))
+      : 0;
+  const nettKg = secondWeightKg > 0 ? `${nettWeightKg.toLocaleString()} kg` : '-';
+  const nettQtl = secondWeightKg > 0 ? `${(nettWeightKg / 100).toFixed(2)} Qtl` : '-';
   const nettDate = secondWeightKg > 0 ? secondDate : firstDate;
   const nettTime = secondWeightKg > 0 ? secondTime : firstTime;
 
@@ -656,8 +641,9 @@ export async function generateWeighSlipPDF(slip: WeighSlip, company: any): Promi
   const disclaimerY = 841.89 - margin - 35;
   doc.line(margin + 16, disclaimerY, margin + contentWidth - 16, disclaimerY, [226, 232, 240], 0.75);
   const note =
-    company?.weighSlipNotes ||
-    'Certified under Legal Metrology Act, 2009. Scale calibrated and stamped by Govt. Inspector. Computer generated electronic ticket requires no manual stamp.';
+    company?.weighSlipNotes && !company.weighSlipNotes.includes('Legal Metrology')
+      ? company.weighSlipNotes
+      : 'Computer generated electronic ticket.';
   doc.text(note, margin, disclaimerY + 12, {
     font: '/F3',
     size: 6.8,

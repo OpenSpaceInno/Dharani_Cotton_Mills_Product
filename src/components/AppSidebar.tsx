@@ -1,26 +1,12 @@
-import { 
-  LayoutDashboard, 
-  LogIn, 
-  Scale, 
-  Package, 
-  CheckCircle, 
-  Route, 
-  LogOut, 
-  AlertTriangle,
-  Users,
+import {
+  LayoutDashboard,
+  LogIn,
+  Scale,
   Settings,
-  Truck,
-  UserCircle,
-  Navigation,
-  Fuel,
-  Wrench,
-  Receipt,
-  Warehouse,
-  FileText,
-  BarChart3,
-  ShieldCheck,
-  Database,
-  Building2
+  Users,
+  Building2,
+  Camera,
+  BarChart3
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
@@ -44,73 +30,52 @@ const operationsItems = [
   { title: "Dashboard", url: "/", icon: LayoutDashboard },
   { title: "Gate Monitor", url: "/gate-monitor", icon: LogIn },
   { title: "Weighbridge", url: "/weighbridge", icon: Scale },
-  { title: "Loading Console", url: "/loading", icon: Package },
-  { title: "Dispatch Approval", url: "/dispatch", icon: CheckCircle },
 ];
 
-const trackingItems = [
-  { title: "Trip Management", url: "/trips", icon: Navigation },
-  { title: "Trip Tracking", url: "/trip-tracking", icon: Route },
-  { title: "Trip Analytics", url: "/trip-analytics", icon: BarChart3 },
-  { title: "Exit Verification", url: "/exit-verification", icon: LogOut },
-  { title: "Incidents", url: "/incidents", icon: AlertTriangle },
-  { title: "Audit Trail", url: "/audit-logs", icon: ShieldCheck },
+const reportItems = [
+  { title: "Reports", url: "/reports", icon: BarChart3 },
 ];
 
-const fleetItems = [
-  { title: "Vehicle Management", url: "/vehicles", icon: Truck },
-  { title: "Driver Management", url: "/drivers", icon: UserCircle },
-  { title: "Fuel Management", url: "/fuel", icon: Fuel },
-  { title: "Maintenance", url: "/maintenance", icon: Wrench },
-];
-
-const externalItems = [
-  { title: "Customer Portal", url: "/customer-portal", icon: Users },
-  { title: "Billing", url: "/billing", icon: Receipt },
-  { title: "Inventory", url: "/inventory", icon: Warehouse },
-  { title: "Reports", url: "/reports", icon: FileText },
-  { title: "Device Config", url: "/device-config", icon: Settings },
-];
-
-const adminItems = [
+const systemItems = [
+  { title: "Device Config", url: "/device-config", icon: Camera },
   { title: "Company & Settings", url: "/settings", icon: Building2 },
   { title: "User & Role Security", url: "/users", icon: Users },
-  { title: "Database Setup", url: "/database-setup", icon: Database },
 ];
 
 export function AppSidebar() {
   const { open } = useSidebar();
   const location = useLocation();
-  const { canAccessRoute, role, hasPermission } = useAuth();
+  const { canAccessRoute, role, hasPermission, user } = useAuth();
   const { company } = useCompany();
-  const currentPath = location.pathname;
 
-  // Filter items dynamically based on current user role
-  const visibleOperations = operationsItems.filter(item => canAccessRoute(item.url));
-  const visibleTracking = trackingItems.filter(item => canAccessRoute(item.url));
-  const visibleFleet = fleetItems.filter(item => canAccessRoute(item.url));
-  const visibleExternal = externalItems.filter(item => canAccessRoute(item.url));
-  const visibleAdmin = adminItems.filter(item => canAccessRoute(item.url) || hasPermission('users:manage'));
+  // Filter items strictly based on role module permissions and superadmin privileges
+  const isSuperAdmin =
+    role?.id === "super_admin" ||
+    role?.id === "superadmin" ||
+    user?.roleId === "super_admin" ||
+    user?.roleId === "superadmin" ||
+    role?.name?.toLowerCase().includes("super admin") ||
+    (Array.isArray(role?.permissions) && role?.permissions.includes("all:manage"));
+
+  const visibleOperations = operationsItems.filter(item => isSuperAdmin || canAccessRoute(item.url));
+  const visibleReports = reportItems.filter(item => isSuperAdmin || canAccessRoute(item.url));
+  const visibleSystem = systemItems.filter(item => isSuperAdmin || canAccessRoute(item.url));
 
   return (
     <Sidebar className={open ? "w-64" : "w-16"} collapsible="icon">
-      <SidebarHeader className="border-b border-sidebar-border px-4 py-4">
+      <SidebarHeader className="border-b border-sidebar-border px-4 py-3.5">
         {open ? (
-          <div className="flex items-center gap-2.5">
-            {company.logoUrl ? (
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 rounded-xl border border-amber-500/30 bg-slate-950/80 shrink-0 flex items-center justify-center shadow-sm p-1">
               <img
-                src={company.logoUrl}
-                alt={company.firmName}
-                className="h-8 w-auto max-w-[42px] object-contain rounded"
+                src="/logo-icon.png"
+                alt="Dharani Cotton Mills"
+                className="max-h-full max-w-full object-contain drop-shadow"
               />
-            ) : (
-              <div className="h-8 w-8 rounded bg-sidebar-primary flex items-center justify-center">
-                <span className="text-sidebar-primary-foreground font-bold text-sm">RMC</span>
-              </div>
-            )}
+            </div>
             <div className="overflow-hidden">
               <h2 className="text-xs font-bold text-sidebar-foreground truncate" title={company.firmName}>
-                {company.firmName || "RMC Plant"}
+                {company.firmName || "Dharani Cotton Mills"}
               </h2>
               <p className="text-[10px] text-sidebar-foreground/70 truncate" title={company.plantName}>
                 {company.plantCode || 'PLANT_001'} · {role ? role.name.split('/')[0] : 'Operations'}
@@ -118,12 +83,8 @@ export function AppSidebar() {
             </div>
           </div>
         ) : (
-          <div className="h-8 w-8 rounded bg-sidebar-primary flex items-center justify-center mx-auto overflow-hidden">
-            {company.logoUrl ? (
-              <img src={company.logoUrl} alt="Logo" className="h-full w-full object-contain p-0.5" />
-            ) : (
-              <span className="text-sidebar-primary-foreground font-bold text-sm">R</span>
-            )}
+          <div className="h-10 w-10 rounded-xl border border-amber-500/30 bg-slate-950/80 flex items-center justify-center mx-auto shadow-sm p-1">
+            <img src="/logo-icon.png" alt="Dharani Cotton Mills" className="max-h-full max-w-full object-contain drop-shadow" />
           </div>
         )}
       </SidebarHeader>
@@ -134,117 +95,90 @@ export function AppSidebar() {
             <SidebarGroupLabel className={!open ? "sr-only" : ""}>Operations</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {visibleOperations.map((item) => (
-                  <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild>
-                      <NavLink 
-                        to={item.url} 
-                        end={item.url === "/"}
-                        className="hover:bg-sidebar-accent transition-colors" 
-                        activeClassName="bg-sidebar-accent text-sidebar-primary font-medium"
-                      >
-                        <item.icon className="h-4 w-4" />
-                        {open && <span>{item.title}</span>}
-                      </NavLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
+                {visibleOperations.map((item) => {
+                  const isItemActive = item.url === "/" ? location.pathname === "/" : location.pathname.startsWith(item.url);
+                  return (
+                    <SidebarMenuItem key={item.title}>
+                      <SidebarMenuButton asChild isActive={isItemActive}>
+                        <NavLink
+                          to={item.url}
+                          end={item.url === "/"}
+                          className={`hover:bg-sidebar-accent transition-colors ${
+                            isItemActive
+                              ? "bg-amber-500/15 text-amber-500 dark:text-amber-400 font-bold border-l-2 border-amber-500 shadow-xs"
+                              : ""
+                          }`}
+                          activeClassName="bg-amber-500/15 text-amber-500 dark:text-amber-400 font-bold border-l-2 border-amber-500 shadow-xs"
+                        >
+                          <item.icon className={`h-4 w-4 ${isItemActive ? "text-amber-500 dark:text-amber-400" : ""}`} />
+                          {open && <span>{item.title}</span>}
+                        </NavLink>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  );
+                })}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
         )}
 
-        {visibleTracking.length > 0 && (
+        {visibleReports.length > 0 && (
           <SidebarGroup>
-            <SidebarGroupLabel className={!open ? "sr-only" : ""}>Tracking & Audit</SidebarGroupLabel>
+            <SidebarGroupLabel className={!open ? "sr-only" : ""}>Analytics & Reports</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {visibleTracking.map((item) => (
-                  <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild>
-                      <NavLink 
-                        to={item.url} 
-                        className="hover:bg-sidebar-accent transition-colors" 
-                        activeClassName="bg-sidebar-accent text-sidebar-primary font-medium"
-                      >
-                        <item.icon className="h-4 w-4" />
-                        {open && <span>{item.title}</span>}
-                      </NavLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
+                {visibleReports.map((item) => {
+                  const isItemActive = location.pathname.startsWith(item.url);
+                  return (
+                    <SidebarMenuItem key={item.title}>
+                      <SidebarMenuButton asChild isActive={isItemActive}>
+                        <NavLink
+                          to={item.url}
+                          className={`hover:bg-sidebar-accent transition-colors ${
+                            isItemActive
+                              ? "bg-amber-500/15 text-amber-500 dark:text-amber-400 font-bold border-l-2 border-amber-500 shadow-xs"
+                              : ""
+                          }`}
+                          activeClassName="bg-amber-500/15 text-amber-500 dark:text-amber-400 font-bold border-l-2 border-amber-500 shadow-xs"
+                        >
+                          <item.icon className={`h-4 w-4 ${isItemActive ? "text-amber-500 dark:text-amber-400" : ""}`} />
+                          {open && <span>{item.title}</span>}
+                        </NavLink>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  );
+                })}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
         )}
 
-        {visibleFleet.length > 0 && (
+        {visibleSystem.length > 0 && (
           <SidebarGroup>
-            <SidebarGroupLabel className={!open ? "sr-only" : ""}>Fleet</SidebarGroupLabel>
+            <SidebarGroupLabel className={!open ? "sr-only" : ""}>System & Security</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {visibleFleet.map((item) => (
-                  <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild>
-                      <NavLink 
-                        to={item.url} 
-                        className="hover:bg-sidebar-accent transition-colors" 
-                        activeClassName="bg-sidebar-accent text-sidebar-primary font-medium"
-                      >
-                        <item.icon className="h-4 w-4" />
-                        {open && <span>{item.title}</span>}
-                      </NavLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        )}
-
-        {visibleExternal.length > 0 && (
-          <SidebarGroup>
-            <SidebarGroupLabel className={!open ? "sr-only" : ""}>External & Commercial</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {visibleExternal.map((item) => (
-                  <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild>
-                      <NavLink 
-                        to={item.url} 
-                        className="hover:bg-sidebar-accent transition-colors" 
-                        activeClassName="bg-sidebar-accent text-sidebar-primary font-medium"
-                      >
-                        <item.icon className="h-4 w-4" />
-                        {open && <span>{item.title}</span>}
-                      </NavLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        )}
-
-        {visibleAdmin.length > 0 && (
-          <SidebarGroup>
-            <SidebarGroupLabel className={!open ? "sr-only" : ""}>Security & Admin</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {visibleAdmin.map((item) => (
-                  <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild>
-                      <NavLink 
-                        to={item.url} 
-                        className="hover:bg-sidebar-accent transition-colors" 
-                        activeClassName="bg-sidebar-accent text-sidebar-primary font-medium"
-                      >
-                        <item.icon className="h-4 w-4" />
-                        {open && <span>{item.title}</span>}
-                      </NavLink>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
+                {visibleSystem.map((item) => {
+                  const isItemActive = location.pathname.startsWith(item.url);
+                  return (
+                    <SidebarMenuItem key={item.title}>
+                      <SidebarMenuButton asChild isActive={isItemActive}>
+                        <NavLink
+                          to={item.url}
+                          className={`hover:bg-sidebar-accent transition-colors ${
+                            isItemActive
+                              ? "bg-amber-500/15 text-amber-500 dark:text-amber-400 font-bold border-l-2 border-amber-500 shadow-xs"
+                              : ""
+                          }`}
+                          activeClassName="bg-amber-500/15 text-amber-500 dark:text-amber-400 font-bold border-l-2 border-amber-500 shadow-xs"
+                        >
+                          <item.icon className={`h-4 w-4 ${isItemActive ? "text-amber-500 dark:text-amber-400" : ""}`} />
+                          {open && <span>{item.title}</span>}
+                        </NavLink>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  );
+                })}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>

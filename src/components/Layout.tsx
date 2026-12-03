@@ -1,8 +1,7 @@
-import React, { useState } from "react";
+import React from "react";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/AppSidebar";
 import { useAuth } from "@/hooks/useAuth";
-import { RoleSwitcherModal } from "@/components/auth/RoleSwitcherModal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,15 +13,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { 
-  User as UserIcon, 
   LogOut, 
-  Shield, 
-  Users, 
-  ChevronDown,
-  Building,
-  KeyRound,
-  Building2,
-  Lock
+  ChevronDown
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useCompany } from "@/contexts/CompanyContext";
@@ -32,17 +24,14 @@ interface LayoutProps {
 }
 
 export function Layout({ children }: LayoutProps) {
-  const { user, role, logout, hasPermission } = useAuth();
+  const { user, role, logout } = useAuth();
   const { company } = useCompany();
-  const [roleSwitcherOpen, setRoleSwitcherOpen] = useState(false);
   const navigate = useNavigate();
 
   const handleLogout = async () => {
     await logout();
     navigate('/login');
   };
-
-  const canManageUsers = hasPermission('users:manage');
 
   return (
     <SidebarProvider>
@@ -62,19 +51,8 @@ export function Layout({ children }: LayoutProps) {
               </div>
             </div>
 
-            {/* Right User & Persona Controls */}
+            {/* Right User & Controls */}
             <div className="flex items-center gap-3">
-              {/* Quick Persona Switch Button */}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setRoleSwitcherOpen(true)}
-                className="hidden md:flex items-center gap-1.5 text-xs h-8 border-dashed"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-primary" />
-                <span>Switch Role</span>
-              </Button>
-
               {/* User Dropdown */}
               {user ? (
                 <DropdownMenu>
@@ -108,35 +86,6 @@ export function Layout({ children }: LayoutProps) {
                     </DropdownMenuLabel>
                     <DropdownMenuSeparator />
 
-                    <DropdownMenuItem onClick={() => setRoleSwitcherOpen(true)} className="cursor-pointer">
-                      <KeyRound className="mr-2 h-4 w-4 text-primary" />
-                      <span>Switch Operational Role</span>
-                    </DropdownMenuItem>
-
-                    <DropdownMenuItem asChild className="cursor-pointer">
-                      <Link to="/settings">
-                        <Building2 className="mr-2 h-4 w-4 text-muted-foreground" />
-                        <span>Company & System Settings</span>
-                      </Link>
-                    </DropdownMenuItem>
-
-                    <DropdownMenuItem asChild className="cursor-pointer">
-                      <Link to="/settings">
-                        <Lock className="mr-2 h-4 w-4 text-muted-foreground" />
-                        <span>Change Password</span>
-                      </Link>
-                    </DropdownMenuItem>
-
-                    {canManageUsers && (
-                      <DropdownMenuItem asChild className="cursor-pointer">
-                        <Link to="/users">
-                          <Users className="mr-2 h-4 w-4 text-muted-foreground" />
-                          <span>User & RBAC Security</span>
-                        </Link>
-                      </DropdownMenuItem>
-                    )}
-
-                    <DropdownMenuSeparator />
                     <DropdownMenuItem onClick={handleLogout} className="cursor-pointer text-destructive focus:text-destructive">
                       <LogOut className="mr-2 h-4 w-4" />
                       <span>Sign Out</span>
@@ -156,8 +105,6 @@ export function Layout({ children }: LayoutProps) {
           </main>
         </div>
       </div>
-
-      <RoleSwitcherModal open={roleSwitcherOpen} onOpenChange={setRoleSwitcherOpen} />
     </SidebarProvider>
   );
 }

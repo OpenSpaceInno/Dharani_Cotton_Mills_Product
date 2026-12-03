@@ -1,36 +1,32 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, ResponsiveContainer } from "recharts";
-import { OperationalData } from "@/hooks/useDashboard";
+import { HourlyActivityData } from "@/hooks/useDashboard";
 
 interface OperationsChartProps {
-  data: OperationalData[];
+  data: HourlyActivityData[];
 }
 
 export const OperationsChart = ({ data }: OperationsChartProps) => {
   const chartConfig = {
-    dispatches: {
-      label: "Dispatches",
+    weighments: {
+      label: "Weighments",
       color: "hsl(var(--primary))",
     },
-    loads: {
-      label: "Loads",
-      color: "hsl(var(--success))",
-    },
-    exits: {
-      label: "Exits",
-      color: "hsl(var(--info))",
+    gateReads: {
+      label: "Gate ANPR Reads",
+      color: "hsl(var(--success, 142 76% 36%))",
     },
   };
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Today's Operations</CardTitle>
-        <CardDescription>Hourly activity across all modules</CardDescription>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base font-semibold">Today's Hourly Activity</CardTitle>
+        <CardDescription>Weighbridge transactions and Gate ANPR vehicle detections</CardDescription>
       </CardHeader>
       <CardContent>
-        <ChartContainer config={chartConfig} className="h-[300px] w-full">
+        <ChartContainer config={chartConfig} className="h-[280px] w-full">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={data}>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
@@ -42,26 +38,22 @@ export const OperationsChart = ({ data }: OperationsChartProps) => {
               <YAxis 
                 stroke="hsl(var(--muted-foreground))"
                 fontSize={12}
+                allowDecimals={false}
               />
               <ChartTooltip content={<ChartTooltipContent />} />
               <Line 
                 type="monotone" 
-                dataKey="dispatches" 
-                stroke="var(--color-dispatches)" 
+                dataKey="weighments" 
+                name="Weighments"
+                stroke="hsl(var(--primary))" 
                 strokeWidth={2}
                 dot={{ r: 4 }}
               />
               <Line 
                 type="monotone" 
-                dataKey="loads" 
-                stroke="var(--color-loads)" 
-                strokeWidth={2}
-                dot={{ r: 4 }}
-              />
-              <Line 
-                type="monotone" 
-                dataKey="exits" 
-                stroke="var(--color-exits)" 
+                dataKey="gateReads" 
+                name="Gate ANPR Reads"
+                stroke="#10b981" 
                 strokeWidth={2}
                 dot={{ r: 4 }}
               />

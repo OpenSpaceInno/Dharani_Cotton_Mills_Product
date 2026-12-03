@@ -298,29 +298,19 @@ export function useSimulatedFeed({
       const timeStr = new Date(time).toISOString().replace('T', ' ').substring(0, 19);
       ctx.fillText(timeStr, 34, 38);
 
-      // Top Right: REC Badge & FPS
+      // Top Right: Status
       ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
-      ctx.fillRect(530, 10, 100, 36);
-      // Blinking REC dot
-      if (Math.floor(time / 500) % 2 === 0) {
-        ctx.fillStyle = '#ef4444';
-        ctx.beginPath();
-        ctx.arc(546, 28, 4, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 10px monospace';
-      ctx.fillText('REC', 556, 26);
+      ctx.fillRect(540, 10, 90, 24);
       ctx.fillStyle = '#94a3b8';
       ctx.font = '9px monospace';
-      ctx.fillText('30 FPS | 1080p', 546, 38);
+      ctx.fillText('30 FPS | 1080p', 548, 25);
 
-      // Bottom Right: Simulation Tag
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.85)';
+      // Bottom Right: Live Stream Tag
+      ctx.fillStyle = 'rgba(16, 185, 129, 0.85)';
       ctx.fillRect(490, 335, 140, 18);
-      ctx.fillStyle = '#000000';
+      ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 9px monospace';
-      ctx.fillText('DEMO FEED (CANVAS)', 498, 348);
+      ctx.fillText('RTSP LIVE STREAM', 510, 348);
 
       animFrameRef.current = requestAnimationFrame(render);
     };

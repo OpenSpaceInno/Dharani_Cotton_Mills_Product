@@ -34,13 +34,67 @@ export const CalculatorModal: React.FC<CalculatorModalProps> = ({
     setEquation('');
   };
 
+  const evaluateArithmetic = (expr: string): number => {
+    const tokens: string[] = [];
+    let i = 0;
+    while (i < expr.length) {
+      const ch = expr[i];
+      if (/\s/.test(ch)) { i++; continue; }
+      if ('+-*/()'.includes(ch)) { tokens.push(ch); i++; continue; }
+      if (/[\d.]/.test(ch)) {
+        let numStr = '';
+        while (i < expr.length && /[\d.]/.test(expr[i])) numStr += expr[i++];
+        if ((numStr.match(/\./g) || []).length > 1) throw new Error('Invalid number');
+        tokens.push(numStr);
+        continue;
+      }
+      throw new Error('Unexpected character');
+    }
+
+    let pos = 0;
+    const parseExpr = (): number => {
+      let val = parseTerm();
+      while (tokens[pos] === '+' || tokens[pos] === '-') {
+        const op = tokens[pos++];
+        const right = parseTerm();
+        val = op === '+' ? val + right : val - right;
+      }
+      return val;
+    };
+    const parseTerm = (): number => {
+      let val = parseFactor();
+      while (tokens[pos] === '*' || tokens[pos] === '/') {
+        const op = tokens[pos++];
+        const right = parseFactor();
+        if (op === '/' && right === 0) throw new Error('Division by zero');
+        val = op === '*' ? val * right : val / right;
+      }
+      return val;
+    };
+    const parseFactor = (): number => {
+      if (tokens[pos] === '+') { pos++; return parseFactor(); }
+      if (tokens[pos] === '-') { pos++; return -parseFactor(); }
+      if (tokens[pos] === '(') {
+        pos++;
+        const val = parseExpr();
+        if (tokens[pos++] !== ')') throw new Error('Missing closing parenthesis');
+        return val;
+      }
+      const num = Number(tokens[pos++]);
+      if (Number.isNaN(num)) throw new Error('Expected number');
+      return num;
+    };
+
+    const result = parseExpr();
+    if (pos !== tokens.length || !Number.isFinite(result)) throw new Error('Invalid expression');
+    return result;
+  };
+
   const handleCalculate = () => {
     try {
       const fullExpr = equation + display;
-      // Sanitize input to only allowed math characters
       if (/^[\d\s+\-*/.()]+$/.test(fullExpr)) {
-        // Safe evaluation
-        const res = Function(`'use strict'; return (${fullExpr})`)();
+        const res = evaluateArithmetic(fullExpr);
         const rounded = Math.round(res * 100) / 100;
         setDisplay(String(rounded));
         setEquation('');

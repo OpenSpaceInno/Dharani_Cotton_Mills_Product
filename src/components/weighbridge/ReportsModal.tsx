@@ -25,6 +25,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
+import { formatToDDMMYYYY, formatToHHMMSS } from '@/utils/dateTimeFormatters';
 
 // Complete list of 47 fields in exact numerical sequence matching Screenshot 1 & 2
 const DEFAULT_47_FIELDS: ReportFieldConfig[] = [
@@ -186,11 +187,15 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     }
   };
 
+  const visibleFields = useMemo(() => {
+    return fields.filter((f) => f.fieldKey !== 'FWUser' && f.fieldKey !== 'SWUser');
+  }, [fields]);
+
   const activeSelectedFields = useMemo(() => {
-    return [...fields]
+    return [...visibleFields]
       .filter((f) => f.isSelected)
       .sort((a, b) => a.displayOrder - b.displayOrder);
-  }, [fields]);
+  }, [visibleFields]);
 
   const toggleFieldSelection = (fieldKey: string) => {
     setFields((prev) =>
@@ -198,10 +203,16 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     );
   };
 
-  const allSelected = useMemo(() => fields.length > 0 && fields.every((f) => f.isSelected), [fields]);
+  const allSelected = useMemo(() => visibleFields.length > 0 && visibleFields.every((f) => f.isSelected), [visibleFields]);
   const toggleSelectAll = () => {
     const nextState = !allSelected;
-    setFields((prev) => prev.map((f) => ({ ...f, isSelected: nextState })));
+    setFields((prev) =>
+      prev.map((f) =>
+        f.fieldKey === 'FWUser' || f.fieldKey === 'SWUser'
+          ? { ...f, isSelected: false }
+          : { ...f, isSelected: nextState }
+      )
+    );
   };
 
   const handleMoveUp = () => {
@@ -373,6 +384,12 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
 
   const formatCellValue = (key: string, val: any) => {
     if (val === undefined || val === null || val === '') return '—';
+    if (['FDate', 'SDate'].includes(key)) {
+      return formatToDDMMYYYY(val) || '—';
+    }
+    if (['FTime', 'STime'].includes(key)) {
+      return formatToHHMMSS(val) || '—';
+    }
     if (typeof val === 'number') {
       if (['FWeight', 'SWeight', 'NettWeight', 'lesswt', 'Finwt', 'Deduction', 'FinalWeight'].includes(key)) {
         return `${val.toLocaleString()} kg`;
@@ -394,38 +411,23 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto animate-fade-in select-none">
       <div className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 rounded-lg shadow-2xl border border-slate-300 dark:border-slate-800 w-full max-w-7xl max-h-[94vh] flex flex-col overflow-hidden">
         
-        {/* 1. Header matching Screenshot 1 (Master Weighment Reports Tools Settings Help Exit + 000000 Scale) */}
-        <div className="bg-slate-800 text-white px-3 py-1.5 flex items-center justify-between border-b border-slate-700 shadow-xs relative">
-          <div className="flex items-center gap-1.5 text-xs font-semibold">
-            <span className="px-2 py-0.5 rounded text-slate-300">Master</span>
-            <span className="px-2 py-0.5 rounded text-slate-300 flex items-center gap-1">
-              <Scale className="w-3.5 h-3.5 text-teal-400" />
-              <span>Weighment</span>
-            </span>
-            <span className="px-2.5 py-0.5 rounded bg-teal-700 text-white font-bold flex items-center gap-1">
-              <FileText className="w-3.5 h-3.5 text-white" />
-              <span>Reports</span>
-            </span>
-            <span className="px-2 py-0.5 rounded text-slate-300">Tools</span>
-            <span className="px-2 py-0.5 rounded text-slate-300">Settings</span>
-            <span className="px-2 py-0.5 rounded text-slate-300">Help</span>
-            <button
-              onClick={onClose}
-              className="px-2 py-0.5 rounded text-rose-300 hover:text-white hover:bg-rose-900/40"
-            >
-              Exit
-            </button>
+        {/* 1. Header (Weighment Reports & 47-Field Registry + Live Scale Indicator) */}
+        <div className="bg-slate-800 text-white px-4 py-2.5 flex items-center justify-between border-b border-slate-700 shadow-xs relative">
+          <div className="flex items-center gap-2.5">
+            <div className="p-1.5 rounded-md bg-primary/20 text-primary border border-primary/30">
+              <FileText className="w-4 h-4 text-primary" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white tracking-wide">
+                Weighment Reports & 47-Field Registry
+              </h2>
+            </div>
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 font-mono text-right">
-              <span className="text-[10px] text-slate-400 uppercase tracking-wider">LIVE SCALE</span>
-              <span className="text-lg font-black text-emerald-400">000000</span>
-              <span className="text-xs text-slate-400">kg</span>
-            </div>
             <button
               onClick={onClose}
-              className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-white ml-2"
+              className="p-1.5 rounded-md hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
               title="Close Dialog"
             >
               <X className="w-4 h-4" />
@@ -445,9 +447,9 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 <span className="col-span-3">Select</span>
               </div>
 
-              {/* 47 Vertically Scrollable Fields in Strict Screenshot Order */}
+              {/* Scrollable Report Fields */}
               <div className="flex-1 overflow-y-auto max-h-[420px] divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-950 font-mono">
-                {fields.map((f) => {
+                {visibleFields.map((f) => {
                   const isHighlighted = highlightedFieldKey === f.fieldKey;
                   return (
                     <div
@@ -455,7 +457,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                       onClick={() => setHighlightedFieldKey(f.fieldKey)}
                       className={`grid grid-cols-12 items-center py-1 px-2 cursor-pointer transition-colors ${
                         isHighlighted
-                          ? 'bg-blue-100 dark:bg-blue-950 text-blue-900 dark:text-blue-100 font-bold border-l-4 border-blue-600'
+                          ? 'bg-primary/10 dark:bg-primary/20 text-primary font-bold border-l-4 border-primary'
                           : 'hover:bg-slate-100 dark:hover:bg-slate-900 text-slate-800 dark:text-slate-200'
                       }`}
                     >
@@ -501,19 +503,19 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
               </div>
             </div>
 
-            {/* PANEL B: MIDDLE ORDERING CONTROLS (Screenshot 1 Up & Down Blue Arrows) */}
+            {/* PANEL B: MIDDLE ORDERING CONTROLS (Up & Down Primary Arrows matching Weighment button) */}
             <div className="hidden lg:flex col-span-1 flex-col items-center justify-center gap-3">
               <button
                 onClick={handleMoveUp}
                 title="Move Highlighted Field Up"
-                className="w-9 h-14 rounded bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow transition-transform active:scale-95"
+                className="w-9 h-14 rounded bg-primary hover:bg-primary/90 text-primary-foreground flex items-center justify-center shadow transition-transform active:scale-95"
               >
                 <ArrowUp className="w-6 h-6 stroke-[3]" />
               </button>
               <button
                 onClick={handleMoveDown}
                 title="Move Highlighted Field Down"
-                className="w-9 h-14 rounded bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow transition-transform active:scale-95"
+                className="w-9 h-14 rounded bg-primary hover:bg-primary/90 text-primary-foreground flex items-center justify-center shadow transition-transform active:scale-95"
               >
                 <ArrowDown className="w-6 h-6 stroke-[3]" />
               </button>
@@ -626,34 +628,6 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                       className="h-6 text-[11px] uppercase p-1 bg-white dark:bg-slate-950 border-slate-300 font-mono"
                     />
                   </div>
-
-                  {/* Row 7: FW User & SW User */}
-                  <span className="col-span-3 text-right pr-1 font-semibold text-slate-600 dark:text-slate-400">FW User</span>
-                  <div className="col-span-4">
-                    <select
-                      value={filterParams.fwUser}
-                      onChange={(e) => setFilterParams({ ...filterParams, fwUser: e.target.value })}
-                      className="w-full h-6 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-1 text-[11px] outline-none"
-                    >
-                      <option value="">All Users</option>
-                      {filterOptions.users.map((u) => (
-                        <option key={u} value={u}>{u}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <span className="col-span-2 text-right pr-1 font-semibold text-slate-600 dark:text-slate-400">SW User</span>
-                  <div className="col-span-3">
-                    <select
-                      value={filterParams.swUser}
-                      onChange={(e) => setFilterParams({ ...filterParams, swUser: e.target.value })}
-                      className="w-full h-6 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-1 text-[11px] outline-none"
-                    >
-                      <option value="">All Users</option>
-                      {filterOptions.users.map((u) => (
-                        <option key={u} value={u}>{u}</option>
-                      ))}
-                    </select>
-                  </div>
                 </div>
               </div>
 
@@ -670,7 +644,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                       </>
                     ) : (
                       <>
-                        <ListOrdered className="w-3.5 h-3.5 text-blue-600" />
+                        <ListOrdered className="w-3.5 h-3.5 text-primary" />
                         <span>Configured Fields Layout ({activeSelectedFields.length} active fields in report & print)</span>
                       </>
                     )}
@@ -691,11 +665,11 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                       onClick={() => setViewMode('layout')}
                       className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${
                         viewMode === 'layout'
-                          ? 'bg-blue-600 text-white shadow-xs'
+                          ? 'bg-primary text-primary-foreground shadow-xs'
                           : 'bg-white dark:bg-slate-900 border text-slate-600 hover:bg-slate-50'
                       }`}
                     >
-                      Fields Layout (Screenshot 1)
+                      Fields Layout
                     </button>
                   </div>
                 </div>
@@ -836,7 +810,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
             {isLoadingPartyTotals ? (
               <div className="py-8 text-center text-slate-500">
                 <RefreshCw className="w-5 h-5 animate-spin mx-auto mb-2 text-teal-600" />
-                <span>Aggregating party totals from MySQL...</span>
+                <span>Aggregating party totals...</span>
               </div>
             ) : partyTotalsData ? (
               <div className="space-y-3 text-xs">
@@ -855,7 +829,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                   </div>
                   <div>
                     <span className="text-[10px] text-slate-500 block">Total Final Weight</span>
-                    <span className="font-black text-sm text-blue-700 dark:text-blue-400">
+                    <span className="font-black text-sm text-primary">
                       {partyTotalsData.grandTotals.totalFinalWeight.toLocaleString()} kg
                     </span>
                   </div>
@@ -884,7 +858,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                           <td className="py-1.5 px-3 font-sans font-bold text-slate-900 dark:text-slate-100">{pt.partyName}</td>
                           <td className="py-1.5 px-2 text-center">{pt.totalTransactions}</td>
                           <td className="py-1.5 px-3 text-right font-bold text-teal-700 dark:text-teal-400">{pt.totalNetWeight.toLocaleString()} kg</td>
-                          <td className="py-1.5 px-3 text-right font-bold text-blue-700 dark:text-blue-400">{pt.totalFinalWeight.toLocaleString()} kg</td>
+                          <td className="py-1.5 px-3 text-right font-bold text-primary">{pt.totalFinalWeight.toLocaleString()} kg</td>
                           <td className="py-1.5 px-3 text-right font-bold text-slate-900 dark:text-slate-100">
                             ₹ {pt.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>

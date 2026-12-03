@@ -1,0 +1,381 @@
+import React, { useEffect, useState, useCallback, createContext, useContext } from 'react';
+import { Outlet, NavLink, Navigate, useNavigate } from 'react-router-dom';
+import { useAuth } from '@/hooks/useAuth';
+import { useCompany } from '@/contexts/CompanyContext';
+import { isAdminMobileEligible } from '@/types/auth';
+import { api } from '@/lib/api';
+import {
+  LayoutDashboard,
+  Camera,
+  FileText,
+  Bell,
+  LogOut,
+  Download,
+  ShieldAlert,
+  X,
+  ArrowDownLeft,
+  ArrowUpRight,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+export interface MobileLiveAlert {
+  id: string;
+  plantId: string;
+  direction: 'IN' | 'OUT';
+  vehicleRegNo: string;
+  cameraId: string;
+  source: string;
+  weightKg: number | null;
+  slipNumber: string | null;
+  material: string;
+  partyName: string;
+  confidence: number;
+  imageUrl: string;
+  details: string;
+  createdAt: string;
+}
+
+interface MobileContextValue {
+  liveConnected: boolean;
+  unreadCount: number;
+  clearUnread: () => void;
+  latestAlert: MobileLiveAlert | null;
+  alertCounter: number;
+  notificationPermission: NotificationPermission | 'unsupported';
+  requestPushPermission: () => Promise<void>;
+}
+
+const MobileContext = createContext<MobileContextValue>({
+  liveConnected: false,
+  unreadCount: 0,
+  clearUnread: () => {},
+  latestAlert: null,
+  alertCounter: 0,
+  notificationPermission: 'default',
+  requestPushPermission: async () => {},
+});
+
+export function useMobileApp() {
+  return useContext(MobileContext);
+}
+
+export default function MobileShell() {
+  const { user, role, token, isAuthenticated, isLoading, logout } = useAuth();
+  const { company } = useCompany();
+  const navigate = useNavigate();
+
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [latestAlert, setLatestAlert] = useState<MobileLiveAlert | null>(null);
+  const [bannerAlert, setBannerAlert] = useState<MobileLiveAlert | null>(null);
+  const [alertCounter, setAlertCounter] = useState(0);
+  const [installPrompt, setInstallPrompt] = useState<any>(null);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+
+  // Capture Android/Chrome PWA install prompt
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    return () => window.removeEventListener('beforeinstallprompt', onPrompt);
+  }, []);
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    await installPrompt.userChoice.catch(() => {});
+    setInstallPrompt(null);
+  };
+
+  const requestPushPermission = useCallback(async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      toast.error('Browser notifications are not supported on this device.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      toast.success('Real-time IN/OUT device alerts enabled!');
+    } else {
+      toast.warning('Notification permission denied in browser settings.');
+    }
+  }, []);
+
+  // Connect Server-Sent Events stream for instant vehicle IN/OUT alerts
+  useEffect(() => {
+    if (!isAuthenticated || !token || !isAdminMobileEligible(user, role)) {
+      setLiveConnected(false);
+      return;
+    }
+
+    const sseUrl = `${api.getBaseUrl()}/mobile/events/stream?token=${encodeURIComponent(token)}`;
+    const es = new EventSource(sseUrl);
+
+    es.addEventListener('connected', () => {
+      setLiveConnected(true);
+    });
+
+    es.addEventListener('vehicle_alert', (evt) => {
+      try {
+        const alert: MobileLiveAlert = JSON.parse((evt as MessageEvent).data);
+        setLatestAlert(alert);
+        setBannerAlert(alert);
+        setUnreadCount((prev) => prev + 1);
+        setAlertCounter((prev) => prev + 1);
+
+        // Vibrate mobile phone cleanly if supported
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(alert.direction === 'IN' ? [160, 80, 160] : [250]);
+        }
+
+        // Trigger OS / Service Worker notification when permission is granted
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          const title = `${alert.direction === 'IN' ? '🚚 VEHICLE IN' : '✅ VEHICLE OUT'} • ${alert.vehicleRegNo}`;
+          const body = alert.details || `${alert.vehicleRegNo} (${alert.source || 'Gate Monitor'})`;
+          if (navigator.serviceWorker?.controller) {
+            navigator.serviceWorker.ready.then((reg) => {
+              reg.showNotification(title, {
+                body,
+                icon: '/logo-d-transparent.png',
+                badge: '/logo-d-transparent.png',
+                tag: alert.id,
+                data: { url: '/mobile/alerts' },
+              }).catch(() => {});
+            });
+          } else {
+            new Notification(title, { body, icon: '/logo-d-transparent.png' });
+          }
+        }
+      } catch {}
+    });
+
+    es.onerror = () => {
+      setLiveConnected(false);
+    };
+
+    return () => {
+      es.close();
+      setLiveConnected(false);
+    };
+  }, [isAuthenticated, token, user, role]);
+
+  // Auto-hide slide-down banner after 6.5 seconds
+  useEffect(() => {
+    if (!bannerAlert) return;
+    const t = setTimeout(() => setBannerAlert(null), 6500);
+    return () => clearTimeout(t);
+  }, [bannerAlert]);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center text-sm">
+        Loading Admin Mobile Console...
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/mobile/login" replace />;
+  }
+
+  if (!isAdminMobileEligible(user, role)) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <div className="p-3 rounded-full bg-rose-500/15 border border-rose-500/30">
+          <ShieldAlert className="h-8 w-8 text-rose-400" />
+        </div>
+        <h2 className="text-lg font-bold">Admin-Only Mobile Console</h2>
+        <p className="text-xs text-slate-400 max-w-xs">
+          Your role ({role?.name || user?.roleName || 'Operator'}) does not have access to the executive mobile app.
+        </p>
+        <div className="flex gap-2">
+          <button
+            onClick={() => navigate('/', { replace: true })}
+            className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-semibold"
+          >
+            Go to Desktop Terminal
+          </button>
+          <button
+            onClick={() => logout().then(() => navigate('/mobile/login', { replace: true }))}
+            className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold"
+          >
+            Sign In as Admin
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <MobileContext.Provider
+      value={{
+        liveConnected,
+        unreadCount,
+        clearUnread: () => setUnreadCount(0),
+        latestAlert,
+        alertCounter,
+        notificationPermission: notifPerm,
+        requestPushPermission,
+      }}
+    >
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col max-w-lg mx-auto border-x border-slate-900">
+        {/* Sticky Top Header */}
+        <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-slate-950 border border-amber-500/30 flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src="/logo-d-transparent.png"
+                alt="Dharani Cotton Mills"
+                className="w-6 h-6 object-contain"
+                onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/logo-icon.png'; }}
+              />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-100 truncate">
+                {company?.companyName || 'Dharani Cotton Mills'}
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <span className={`w-1.5 h-1.5 rounded-full ${liveConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+                <span>{liveConnected ? 'LIVE STREAM' : 'SYNCING...'}</span>
+                <span>•</span>
+                <span className="text-amber-400 font-medium truncate">{user?.name || 'Admin'}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={handleInstallPwa}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold"
+                title="Install Mobile App"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Install</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => logout().then(() => navigate('/mobile/login', { replace: true }))}
+              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              title="Logout"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Real-Time Slide-Down IN/OUT Alert Banner */}
+        {bannerAlert && (
+          <div
+            onClick={() => {
+              setBannerAlert(null);
+              navigate('/mobile/alerts');
+            }}
+            className={`mx-3 mt-2.5 p-3 rounded-xl border shadow-lg cursor-pointer transition-all ${
+              bannerAlert.direction === 'IN'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-100'
+                : 'bg-amber-500/15 border-amber-500/40 text-amber-100'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                {bannerAlert.direction === 'IN' ? (
+                  <ArrowDownLeft className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <ArrowUpRight className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wide flex items-center gap-2">
+                    <span>{bannerAlert.direction === 'IN' ? 'VEHICLE IN' : 'VEHICLE OUT'}</span>
+                    <span className="font-mono text-xs">{bannerAlert.vehicleRegNo}</span>
+                  </div>
+                  <p className="text-xs text-slate-200 truncate mt-0.5">{bannerAlert.details}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setBannerAlert(null);
+                }}
+                className="text-slate-400 hover:text-white p-0.5"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Active Mobile Tab Content */}
+        <main className="flex-1 p-3.5 pb-24 overflow-y-auto">
+          <Outlet />
+        </main>
+
+        {/* Fixed 4-Tab Bottom Navigation */}
+        <nav className="fixed bottom-0 left-0 right-0 max-w-lg mx-auto z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-4 px-1.5 py-1.5">
+          <NavLink
+            to="/mobile"
+            end
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-medium transition ${
+                isActive ? 'bg-amber-500/15 text-amber-400 font-bold' : 'text-slate-400'
+              }`
+            }
+          >
+            <LayoutDashboard className="h-5 w-5 mb-0.5" />
+            <span>Dashboard</span>
+          </NavLink>
+
+          <NavLink
+            to="/mobile/gate"
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-medium transition ${
+                isActive ? 'bg-amber-500/15 text-amber-400 font-bold' : 'text-slate-400'
+              }`
+            }
+          >
+            <Camera className="h-5 w-5 mb-0.5" />
+            <span>Gate</span>
+          </NavLink>
+
+          <NavLink
+            to="/mobile/reports"
+            className={({ isActive }) =>
+              `flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-medium transition ${
+                isActive ? 'bg-amber-500/15 text-amber-400 font-bold' : 'text-slate-400'
+              }`
+            }
+          >
+            <FileText className="h-5 w-5 mb-0.5" />
+            <span>Reports</span>
+          </NavLink>
+
+          <NavLink
+            to="/mobile/alerts"
+            onClick={() => setUnreadCount(0)}
+            className={({ isActive }) =>
+              `relative flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-medium transition ${
+                isActive ? 'bg-amber-500/15 text-amber-400 font-bold' : 'text-slate-400'
+              }`
+            }
+          >
+            {unreadCount > 0 && (
+              <span className="absolute top-1 right-4 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+            <Bell className="h-5 w-5 mb-0.5" />
+            <span>Alerts</span>
+          </NavLink>
+        </nav>
+      </div>
+    </MobileContext.Provider>
+  );
+}
+

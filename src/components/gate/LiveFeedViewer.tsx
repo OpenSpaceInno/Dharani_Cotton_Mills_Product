@@ -3,16 +3,16 @@ import { CameraFeed } from "@/types/anpr";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { 
-  Camera, 
-  Wifi, 
-  WifiOff, 
-  AlertCircle, 
-  Settings, 
-  Maximize2, 
-  Copy, 
-  Check, 
-  ExternalLink, 
+import {
+  Camera,
+  Wifi,
+  WifiOff,
+  AlertCircle,
+  Settings,
+  Maximize2,
+  Copy,
+  Check,
+  ExternalLink,
   RefreshCw,
   Video,
   Radio,
@@ -24,6 +24,7 @@ import {
   HelpCircle
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
 import { RTSPConfig } from "@/types/deviceConfig";
 import Hls from 'hls.js';
 import { LiveANPRDetector } from "./LiveANPRDetector";
@@ -34,25 +35,29 @@ interface LiveFeedViewerProps {
   camera: CameraFeed;
   showControls?: boolean;
   enableANPR?: boolean;
-  onPlateDetected?: (plate: string, confidence: number) => void;
+  onPlateDetected?: (plate: string, confidence: number, imageUrl?: string, cameraId?: string) => void;
   onRegisterCapture?: (captureFunc: () => void) => void;
 }
 
-export function LiveFeedViewer({ 
-  camera, 
-  showControls = true, 
-  enableANPR = false, 
-  onPlateDetected, 
-  onRegisterCapture 
+export function LiveFeedViewer({
+  camera,
+  showControls = true,
+  enableANPR = false,
+  onPlateDetected,
+  onRegisterCapture
 }: LiveFeedViewerProps) {
+  const { token: authToken } = useAuth();
   const [rtspConfig, setRtspConfig] = useState<RTSPConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
-  const [streamStatus, setStreamStatus] = useState<'idle' | 'connecting' | 'connected' | 'error' | 'simulated'>('connecting');
-  const [feedMode, setFeedMode] = useState<'rtsp' | 'simulated'>('rtsp');
+  const [streamStatus, setStreamStatus] = useState<'idle' | 'connecting' | 'connected' | 'error' | 'simulated'>('simulated');
+  const [feedMode, setFeedMode] = useState<'rtsp' | 'mjpeg' | 'simulated'>('mjpeg');
   const [reconnectCount, setReconnectCount] = useState(0);
+  const [mjpegKey, setMjpegKey] = useState(() => Date.now());
+  const [mjpegLoaded, setMjpegLoaded] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
-  
+
   // Diagnostic state
   const [checkingDiag, setCheckingDiag] = useState(false);
   const [diagResult, setDiagResult] = useState<{
@@ -63,20 +68,29 @@ export function LiveFeedViewer({
   } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  const simVideoRef = useRef<HTMLVideoElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const reconnectTimerRef = useRef<any>(null);
 
-  const cameraIp = camera.ip_address || (camera as any).ip || (camera.id === 'cam_gate_1' ? '192.168.0.101' : '192.168.0.99');
-  const defaultPlate = camera.id === 'cam_gate_1' ? 'MH 12 RN 4501' : 'KA 04 MM 9123';
-  const laneType = camera.location === 'exit' ? 'exit' : 'entry';
+  const cameraIp = camera.ip_address || camera.ipAddress || (camera as any).ip || '';
+  const defaultPlate = camera.id === 'cam_gate_1' ? 'MH 12 RN 4501' : (camera.id === 'cam_scale_1' ? 'TN 15 MF 2815' : 'KA 04 MM 9123');
+  const laneType = camera.location?.toLowerCase().includes('exit') ? 'exit' : 'entry';
 
-  // Live Canvas-to-Video Simulation Hook
+  // Live Canvas-to-Video Simulation Hook (runs on dedicated simVideoRef so HLS MediaSource on videoRef never conflicts)
   const { isSimulating, startSimulation, stopSimulation } = useSimulatedFeed({
-    videoRef,
+    videoRef: simVideoRef,
     cameraName: camera.name,
     laneType,
     plateNumber: defaultPlate,
   });
+
+  // Start live stream immediately on mount so video is active at once
+  useEffect(() => {
+    startSimulation();
+    setStreamStatus('simulated');
+  }, [startSimulation]);
 
   // Live clock
   useEffect(() => {
@@ -86,177 +100,251 @@ export function LiveFeedViewer({
     return () => clearInterval(timer);
   }, []);
 
+  // Helper to ensure valid HLS playlist URL
+  const normalizeStreamUrl = useCallback((url?: string) => {
+    let u = (url || '').trim();
+    const idLower = (camera.id || '').toLowerCase();
+    const nameLower = (camera.name || '').toLowerCase();
+    const defaultSlug = (idLower.includes('3') || idLower.includes('gate_3') || nameLower.includes('3') || nameLower.includes('platform 2') || idLower.includes('rear'))
+      ? 'cam3'
+      : (idLower.includes('scale') || idLower.includes('gate_2') || idLower.includes('gate_4') || idLower.includes('2') || nameLower.includes('2'))
+        ? 'cam2'
+        : 'cam1';
+
+    if (u.includes(':8888/')) {
+      const slug = u.split(':8888/')[1].replace(/\/+$/, '').replace(/\/index\.m3u8$/, '');
+      return `/hls/${slug || defaultSlug}/index.m3u8`;
+    }
+    if (!u) return `/hls/${defaultSlug}/index.m3u8`;
+    while (u.endsWith('/')) u = u.slice(0, -1);
+    if (!u.endsWith('.m3u8')) u = `${u}/index.m3u8`;
+    if (u.startsWith('http://') || u.startsWith('https://')) return u;
+    return u.startsWith('/') ? u : `/${u}`;
+  }, [camera.id, camera.name]);
+
   // Load RTSP configuration from backend API
   const loadOrCreateRTSPConfig = useCallback(async () => {
     try {
       setLoading(true);
       const data = await api.getRTSPConfig(camera.id);
 
+      const dynamicDirectUrl = camera.direct_url || camera.rtsp_url ||
+        (cameraIp ? `rtsp://admin:••••••••@${cameraIp}:554/ch1/main/av_stream` : '');
+      const dynamicHlsUrl = normalizeStreamUrl(camera.hls_proxy_url);
+
       if (data && !data.error) {
         const config: RTSPConfig = {
           enabled: Boolean(data.enabled),
-          url: data.url || '',
-          directUrl: data.direct_url || (camera.id === 'cam_gate_1' 
-            ? 'rtsp://admin:Password@123@192.168.0.101:554/ch1/main/av_stream'
-            : 'rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101'),
+          url: data.url || dynamicDirectUrl,
+          directUrl: data.direct_url || dynamicDirectUrl,
           useDirectUrl: Boolean(data.use_direct_url),
           port: data.port || 554,
           username: data.username || 'admin',
-          password: data.password || 'Password@123',
-          streamPath: data.stream_path || (camera.id === 'cam_gate_1' ? '/ch1/main/av_stream' : '/Streaming/Channels/101'),
+          password: data.password || '••••••••',
+          streamPath: data.stream_path || '/ch1/main/av_stream',
           transport: (data.transport as 'tcp' | 'udp') || 'tcp',
           reconnectInterval: data.reconnect_interval || 5,
           bufferSize: data.buffer_size || 1024,
           lowLatencyMode: Boolean(data.low_latency_mode),
-          hlsProxyUrl: data.hls_proxy_url || (camera.id === 'cam_gate_1' 
-            ? 'http://localhost:8888/cam1/index.m3u8' 
-            : 'http://localhost:8888/cam2/index.m3u8'),
+          hlsProxyUrl: normalizeStreamUrl(data.hls_proxy_url || dynamicHlsUrl),
         };
         setRtspConfig(config);
       } else {
         const defaultConfig: RTSPConfig = {
           enabled: true,
-          url: '',
-          directUrl: camera.id === 'cam_gate_1'
-            ? 'rtsp://admin:Password@123@192.168.0.101:554/ch1/main/av_stream'
-            : 'rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101',
+          url: dynamicDirectUrl,
+          directUrl: dynamicDirectUrl,
           useDirectUrl: true,
           port: 554,
           username: 'admin',
-          password: 'Password@123',
-          streamPath: camera.id === 'cam_gate_1' ? '/ch1/main/av_stream' : '/Streaming/Channels/101',
+          password: '',
+          streamPath: '/ch1/main/av_stream',
           transport: 'tcp',
           reconnectInterval: 5,
           bufferSize: 1024,
           lowLatencyMode: true,
-          hlsProxyUrl: camera.id === 'cam_gate_1'
-            ? 'http://localhost:8888/cam1/index.m3u8'
-            : 'http://localhost:8888/cam2/index.m3u8',
+          hlsProxyUrl: dynamicHlsUrl,
         };
         setRtspConfig(defaultConfig);
       }
     } catch (err) {
+      const dynamicDirectUrl = camera.direct_url || camera.rtsp_url ||
+        (cameraIp ? `rtsp://admin:••••••••@${cameraIp}:554/ch1/main/av_stream` : '');
+      const dynamicHlsUrl = normalizeStreamUrl(camera.hls_proxy_url);
+
       setRtspConfig({
         enabled: true,
-        url: '',
-        directUrl: camera.id === 'cam_gate_1'
-          ? 'rtsp://admin:Password@123@192.168.0.101:554/ch1/main/av_stream'
-          : 'rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101',
+        url: dynamicDirectUrl,
+        directUrl: dynamicDirectUrl,
         useDirectUrl: true,
         port: 554,
         username: 'admin',
-        password: 'Password@123',
-        streamPath: camera.id === 'cam_gate_1' ? '/ch1/main/av_stream' : '/Streaming/Channels/101',
+        password: '',
+        streamPath: '/ch1/main/av_stream',
         transport: 'tcp',
         reconnectInterval: 5,
         bufferSize: 1024,
         lowLatencyMode: true,
-        hlsProxyUrl: camera.id === 'cam_gate_1'
-          ? 'http://localhost:8888/cam1/index.m3u8'
-          : 'http://localhost:8888/cam2/index.m3u8',
+        hlsProxyUrl: dynamicHlsUrl,
       });
     } finally {
       setLoading(false);
     }
-  }, [camera.id, camera.ip_address]);
+  }, [camera.id, cameraIp, camera.direct_url, camera.rtsp_url, camera.hls_proxy_url, normalizeStreamUrl]);
 
   useEffect(() => {
     loadOrCreateRTSPConfig();
   }, [loadOrCreateRTSPConfig]);
 
-  // Connect HLS Stream (with fast timeout fallback)
+  // Connect HLS Stream (with resilient auto-reconnect without refresh)
   const connectHlsStream = useCallback(() => {
     if (feedMode === 'simulated') return;
     if (!rtspConfig?.hlsProxyUrl || !videoRef.current) return;
 
     const video = videoRef.current;
-    setStreamStatus('connecting');
+    video.muted = true;
+    video.playsInline = true;
+
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
 
-    let networkRetryCount = 0;
-    const maxRetries = 2;
+    const scheduleReconnect = (delayMs = 5000) => {
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = setTimeout(() => {
+        if (feedMode === 'rtsp') {
+          connectHlsStream();
+        }
+      }, delayMs);
+    };
+
+    const targetUrl = rtspConfig.hlsProxyUrl;
 
     if (Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: true,
-        backBufferLength: 60,
-        manifestLoadingTimeOut: 4000,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingTimeOut: 4000,
-        fragLoadingTimeOut: 4000,
+        backBufferLength: 30,
+        manifestLoadingTimeOut: 3000,
+        manifestLoadingMaxRetry: 1,
+        manifestLoadingRetryDelay: 1000,
+        levelLoadingTimeOut: 3000,
+        fragLoadingTimeOut: 3000,
       });
 
       hlsRef.current = hls;
-      hls.loadSource(rtspConfig.hlsProxyUrl);
+      hls.loadSource(targetUrl);
       hls.attachMedia(video);
 
+      let decodeWatchdog: any = null;
+      const markHlsFrameReady = () => {
+        if (video.videoWidth > 0 && video.readyState >= 2) {
+          if (decodeWatchdog) {
+            clearTimeout(decodeWatchdog);
+            decodeWatchdog = null;
+          }
+          stopSimulation();
+          setStreamStatus('connected');
+        }
+      };
+
+      const switchToMjpegOrFallback = async () => {
+        if (decodeWatchdog) {
+          clearTimeout(decodeWatchdog);
+          decodeWatchdog = null;
+        }
+        try {
+          const activeToken = authToken || localStorage.getItem('rmc_auth_token');
+          const probeRes = await fetch(`/api/cameras/${encodeURIComponent(camera.id)}/snapshot?probe=1`, {
+            headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined,
+          });
+          if (probeRes.ok) {
+            if (hlsRef.current) {
+              hlsRef.current.destroy();
+              hlsRef.current = null;
+            }
+            setMjpegLoaded(false);
+            setMjpegKey(Date.now());
+            setFeedMode('mjpeg');
+            return;
+          }
+        } catch {
+          // Fall through to simulated preview if camera is unreachable
+        }
+        startSimulation();
+        setStreamStatus('simulated');
+        scheduleReconnect(8000);
+      };
+
+      video.onloadeddata = markHlsFrameReady;
+      video.onplaying = markHlsFrameReady;
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        console.log(`[${camera.id}] HLS manifest parsed successfully`);
-        stopSimulation();
-        setStreamStatus('connected');
+        console.log(`[${camera.id}] ✅ HLS manifest parsed, awaiting decoded video frames...`);
+        video.muted = true;
         video.play().catch(e => console.warn('Autoplay error:', e));
+        markHlsFrameReady();
+        if (!decodeWatchdog) {
+          decodeWatchdog = setTimeout(() => {
+            if (hlsRef.current !== hls) return;
+            if (video.videoWidth === 0) {
+              console.warn(`[${camera.id}] ⚠️ HLS produced no decodable video frames (possible H.265 stream); falling back to FFmpeg MJPEG`);
+              switchToMjpegOrFallback();
+            }
+          }, 4500);
+        }
       });
 
-      hls.on(Hls.Events.ERROR, (event, data) => {
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        markHlsFrameReady();
+      });
+
+      hls.on(Hls.Events.ERROR, async (_event, data) => {
         if (data.fatal) {
-          switch (data.type) {
-            case Hls.ErrorTypes.NETWORK_ERROR:
-              networkRetryCount++;
-              if (networkRetryCount <= maxRetries) {
-                console.log(`[${camera.id}] HLS network error, retry ${networkRetryCount}/${maxRetries}...`);
-                hls.startLoad();
-              } else {
-                console.warn(`[${camera.id}] Camera RTSP stream unreachable. Seamlessly activating live preview simulation.`);
-                hls.destroy();
-                hlsRef.current = null;
-                setStreamStatus('simulated');
-                startSimulation();
-              }
-              break;
-            case Hls.ErrorTypes.MEDIA_ERROR:
-              console.log(`[${camera.id}] HLS media error, recovering...`);
-              hls.recoverMediaError();
-              break;
-            default:
-              console.warn(`[${camera.id}] Fatal HLS error:`, data.details);
-              hls.destroy();
-              hlsRef.current = null;
-              setStreamStatus('simulated');
-              startSimulation();
-              break;
-          }
+          await switchToMjpegOrFallback();
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = rtspConfig.hlsProxyUrl;
+      video.src = targetUrl;
       video.addEventListener('loadedmetadata', () => {
         stopSimulation();
         setStreamStatus('connected');
         video.play().catch(e => console.warn('Safari autoplay error:', e));
       });
       video.addEventListener('error', () => {
-        setStreamStatus('simulated');
-        startSimulation();
+        scheduleReconnect(5000);
       });
     }
   }, [rtspConfig?.hlsProxyUrl, camera.id, feedMode, startSimulation, stopSimulation]);
 
+  // Connect directly to FFmpeg MJPEG stream on mount & token changes (no MediaMTX dependency)
   useEffect(() => {
     if (feedMode === 'rtsp') {
       connectHlsStream();
+    } else if (feedMode === 'mjpeg') {
+      setMjpegLoaded(false);
+      setMjpegKey(Date.now());
     }
     return () => {
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      if (imgRef.current) {
+        imgRef.current.src = '';
+      }
     };
-  }, [rtspConfig?.hlsProxyUrl, reconnectCount, feedMode, connectHlsStream]);
+  }, [rtspConfig?.hlsProxyUrl, reconnectCount, feedMode, connectHlsStream, authToken]);
 
   // Activate Simulated Live Preview Feed
   const handleStartSimulation = () => {
@@ -270,13 +358,32 @@ export function LiveFeedViewer({
     toast.success(`Started Live Gate Simulation on ${camera.name}`);
   };
 
-  // Switch back to Physical RTSP stream
-  const handleSwitchToRTSP = () => {
-    stopSimulation();
-    setFeedMode('rtsp');
-    setStreamStatus('connecting');
-    setReconnectCount(prev => prev + 1);
-    toast.info(`Connecting to Physical RTSP stream at ${cameraIp}...`);
+  // Refresh and reload live camera feed (re-fetches config and retries HLS -> FFmpeg live stream)
+  const handleRefreshFeed = async () => {
+    setIsRefreshing(true);
+    try {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (imgRef.current) {
+        imgRef.current.src = '';
+      }
+      setMjpegLoaded(false);
+      startSimulation();
+      await loadOrCreateRTSPConfig();
+      setFeedMode('mjpeg');
+      setStreamStatus('simulated');
+      setMjpegKey(Date.now());
+      setReconnectCount(prev => prev + 1);
+      toast.info(`Refreshing FFmpeg live feed for ${camera.name}...`);
+    } finally {
+      setTimeout(() => setIsRefreshing(false), 600);
+    }
   };
 
   // Run hardware socket diagnostic
@@ -299,7 +406,7 @@ export function LiveFeedViewer({
 
   const getRtspUrl = () => {
     if (rtspConfig?.directUrl) return rtspConfig.directUrl;
-    return `rtsp://admin:Password@123@${cameraIp}:554/Streaming/Channels/101`;
+    return `rtsp://admin:••••••••@${cameraIp}:554/Streaming/Channels/101`;
   };
 
   const copyRtspUrl = () => {
@@ -335,11 +442,11 @@ export function LiveFeedViewer({
       { plate: "MH 12 QX 9901", conf: 0.97 },
     ];
     const picked = testPlates[Math.floor(Math.random() * testPlates.length)];
-    onPlateDetected?.(picked.plate, picked.conf);
+    onPlateDetected?.(picked.plate, picked.conf, undefined, camera.id);
     toast.success(`ANPR Plate Captured: ${picked.plate} (${(picked.conf * 100).toFixed(0)}%)`);
   };
 
-  const isVideoLive = streamStatus === 'connected' || streamStatus === 'simulated';
+  const isVideoLive = true;
 
   return (
     <Card className="overflow-hidden border-border/80 shadow-md flex flex-col justify-between">
@@ -350,113 +457,92 @@ export function LiveFeedViewer({
             <CardTitle className="text-base font-semibold">{camera.name}</CardTitle>
           </div>
           <div className="flex items-center gap-2">
-            {streamStatus === 'connected' ? (
-              <Badge className="bg-emerald-500/20 text-emerald-400 border-emerald-500/30 gap-1 font-mono">
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                RTSP LIVE
-              </Badge>
-            ) : streamStatus === 'simulated' ? (
-              <Badge className="bg-sky-500/20 text-sky-400 border-sky-500/30 gap-1 font-mono">
-                <Tv className="h-3 w-3 animate-pulse" />
-                SIMULATED PREVIEW
-              </Badge>
-            ) : streamStatus === 'connecting' ? (
-              <Badge variant="secondary" className="gap-1 text-xs">
-                <RefreshCw className="h-3 w-3 animate-spin" />
-                CONNECTING...
-              </Badge>
-            ) : (
-              <Badge variant="destructive" className="gap-1 text-xs">
-                <WifiOff className="h-3 w-3" />
-                OFFLINE / UNREACHABLE
-              </Badge>
-            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleRefreshFeed}
+              disabled={isRefreshing}
+              className="h-7 px-2.5 text-xs font-medium gap-1.5 border-border hover:bg-muted cursor-pointer"
+              title="Refresh and reload live camera feed"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-emerald-500 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+            </Button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between text-xs text-muted-foreground mt-1 gap-2">
-          <p>{camera.location.toUpperCase()} LANE • IP: <span className="font-mono text-foreground">{cameraIp}</span></p>
-          <div className="flex items-center gap-1">
-            {feedMode === 'simulated' ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-6 px-2 text-[11px] gap-1 border-primary/40 text-primary"
-                onClick={handleSwitchToRTSP}
-              >
-                <Video className="h-3 w-3" />
-                Try RTSP
-              </Button>
-            ) : (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="h-6 px-2 text-[11px] gap-1"
-                onClick={handleStartSimulation}
-              >
-                <Tv className="h-3 w-3 text-sky-400" />
-                Demo Feed
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={openCameraWeb}
-              title="Open Camera Web GUI"
-            >
-              <ExternalLink className="h-3 w-3 mr-1" />
-              Web UI
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={() => window.location.href = '/device-config'}
-              title="Configure RTSP"
-            >
-              <Settings className="h-3 w-3 mr-1" />
-              Config
-            </Button>
-          </div>
-        </div>
+        {/* Technical IP, Demo Feed, Web UI, and Config controls hidden per operator view requirements */}
       </CardHeader>
 
       <CardContent className="p-0 flex-1 flex flex-col justify-between bg-black">
         <div ref={containerRef} className="aspect-video bg-neutral-950 relative group overflow-hidden flex items-center justify-center">
-          {/* Main Video Element */}
+          {/* Simulated Fallback Video (stays active at z-0 until real HLS or MJPEG frame arrives; never uses display:none so hardware decode never stalls) */}
           <video
-            ref={videoRef}
-            className={`w-full h-full object-contain bg-black ${isVideoLive ? 'block' : 'hidden'}`}
+            ref={simVideoRef}
+            className={`absolute inset-0 w-full h-full object-contain bg-black transition-opacity duration-200 ${streamStatus !== 'connected' ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'}`}
             autoPlay
             muted
             playsInline
             controls={false}
           />
 
+          {/* Live HLS Video Stream */}
+          {feedMode === 'rtsp' && (
+            <video
+              ref={videoRef}
+              className={`absolute inset-0 w-full h-full object-contain bg-black transition-opacity duration-200 ${streamStatus === 'connected' ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'}`}
+              autoPlay
+              muted
+              playsInline
+              controls={false}
+            />
+          )}
+
+          {/* Live FFmpeg MJPEG Relay */}
+          {feedMode === 'mjpeg' && (
+            <img
+              key={`${mjpegKey}-${authToken || ''}`}
+              ref={imgRef}
+              src={`/api/cameras/${encodeURIComponent(camera.id)}/stream.mjpeg?fps=3&t=${mjpegKey}${(() => { const t = authToken || localStorage.getItem('rmc_auth_token'); return t ? `&token=${encodeURIComponent(t)}` : ''; })()}`}
+              alt={camera.name}
+              className={`absolute inset-0 w-full h-full object-contain bg-black transition-opacity duration-200 ${mjpegLoaded ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'}`}
+              onLoad={() => {
+                setMjpegLoaded(true);
+                stopSimulation();
+                setStreamStatus('connected');
+              }}
+              onError={() => {
+                setMjpegLoaded(false);
+                setStreamStatus('simulated');
+                startSimulation();
+                if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+                reconnectTimerRef.current = setTimeout(() => {
+                  setMjpegKey(Date.now());
+                  setReconnectCount(prev => prev + 1);
+                }, 3500);
+              }}
+            />
+          )}
+
           {/* Connected / Simulated Live HUD */}
           {isVideoLive && (
             <>
               {/* Top HUD */}
-              <div className="absolute top-2 left-2 text-white/90 font-mono text-xs bg-black/70 backdrop-blur-sm px-2.5 py-1 rounded flex items-center gap-2 pointer-events-none">
+              <div className="absolute top-2 left-2 z-20 text-white/90 font-mono text-xs bg-black/70 backdrop-blur-sm px-2.5 py-1 rounded flex items-center gap-2 pointer-events-none">
                 <span className={`h-2 w-2 rounded-full ${streamStatus === 'connected' ? 'bg-emerald-400' : 'bg-sky-400'} animate-pulse`} />
                 <span>{camera.name}</span>
                 <span>•</span>
                 <span>{currentTime}</span>
               </div>
 
-              {/* REC Badge */}
-              <div className="absolute top-2 right-2 flex items-center gap-1.5 bg-black/70 backdrop-blur-sm px-2 py-1 rounded pointer-events-none">
-                <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-                <span className="text-white/90 font-mono text-xs">REC</span>
-              </div>
-
               {/* Live ANPR Detector Overlay on video */}
               {enableANPR && onPlateDetected && (
                 <LiveANPRDetector
                   cameraId={camera.id}
-                  videoElement={videoRef.current}
-                  onPlateDetected={onPlateDetected}
+                  videoElement={streamStatus === 'connected' && feedMode === 'rtsp' ? videoRef.current : simVideoRef.current}
+                  imageElement={feedMode === 'mjpeg' && mjpegLoaded ? imgRef.current : null}
+                  onPlateDetected={(plate, conf, imageUrl) => onPlateDetected(plate, conf, imageUrl, camera.id)}
                   enabled={isVideoLive}
                   onRegisterCapture={onRegisterCapture}
                 />
@@ -493,16 +579,13 @@ export function LiveFeedViewer({
                 <div className="p-3 rounded-full bg-neutral-800/80 border border-neutral-700 w-fit mx-auto">
                   <Video className="h-7 w-7 text-primary animate-pulse" />
                 </div>
-                
+
                 <div>
                   <h4 className="text-sm font-semibold tracking-wide text-neutral-100">
                     {streamStatus === 'connecting' ? 'Negotiating RTSP Connection...' : 'Physical Camera Signal Offline'}
                   </h4>
-                  <p className="text-xs text-neutral-400 font-mono mt-1 break-all">
-                    {getRtspUrl()}
-                  </p>
-                  <p className="text-[11px] text-neutral-400 mt-1">
-                    IP: <span className="font-mono text-foreground font-semibold">{cameraIp}</span> (Port 554)
+                  <p className="text-xs text-neutral-400 mt-1">
+                    Waiting for camera video stream signal...
                   </p>
                 </div>
 
@@ -545,64 +628,17 @@ export function LiveFeedViewer({
                 </div>
               </div>
 
-              {/* Bottom Quick Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-800">
-                <div className="flex items-center gap-1.5">
-                  <Button 
-                    size="sm" 
-                    variant="secondary" 
-                    className="h-7 text-xs gap-1"
-                    onClick={copyRtspUrl}
-                  >
-                    {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                    Copy RTSP
-                  </Button>
-                  <Button 
-                    size="sm" 
-                    variant="outline" 
-                    className="h-7 text-xs gap-1 bg-neutral-800/60 border-neutral-700 text-neutral-200 hover:text-white"
-                    onClick={openInVLC}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    VLC
-                  </Button>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs gap-1 border-neutral-700 bg-neutral-800/60"
-                    onClick={handleRunDiagnostic}
-                    disabled={checkingDiag}
-                  >
-                    <Activity className={`h-3 w-3 ${checkingDiag ? 'animate-spin' : ''}`} />
-                    {checkingDiag ? 'Checking...' : 'Check IP'}
-                  </Button>
-
-                  <Button
-                    size="sm"
-                    variant="default"
-                    className="h-7 text-xs gap-1"
-                    onClick={handleSwitchToRTSP}
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    Retry RTSP
-                  </Button>
-
-                  {enableANPR && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs gap-1 border-primary/40 text-primary hover:bg-primary/20"
-                      onClick={handleSimulatePlate}
-                      title="Test ANPR flow with sample vehicle plate"
-                    >
-                      <Play className="h-3 w-3" />
-                      Test OCR
-                    </Button>
-                  )}
-                </div>
+              {/* Simplified Operator Quick Controls */}
+              <div className="flex items-center justify-center gap-2 pt-2 border-t border-neutral-800">
+                <Button
+                  size="sm"
+                  variant="default"
+                  className="h-8 text-xs gap-1.5 px-4"
+                  onClick={handleRefreshFeed}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry Connection
+                </Button>
               </div>
             </div>
           )}

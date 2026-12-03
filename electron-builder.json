@@ -1,0 +1,94 @@
+{
+  "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
+  "appId": "com.dharani.weighbridge",
+  "productName": "Dharani Weighbridge System",
+  "electronVersion": "45.4.1",
+  "copyright": "Copyright © 2026 Dharani Weighbridge",
+  "directories": {
+    "output": "release"
+  },
+  "compression": "normal",
+  "electronLanguages": ["en-US", "en"],
+  "asar": false,
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "build/icon.ico",
+    "build/icon.png",
+    "public/favicon.ico",
+    "server/index.js",
+    "server/db.js",
+    "server/security.js",
+    "server/mobile-events.js",
+    "server/mobile-ftp-helper.js",
+    "server/ffmpeg-helper.js",
+    "server/anpr-processor.js",
+    "server/ftp-anpr-watcher.js",
+    "server/cloud-sync-service.js",
+    "server/routes/**/*",
+    "server/.env",
+    "server/package.json",
+    "server/node_modules/**/*",
+    "!node_modules/**/*",
+    "!android/**/*",
+    "!src/**/*",
+    "!scripts/**/*",
+    "!docker/**/*",
+    "!docs/**/*",
+    "!**/*.md",
+    "!**/*.map",
+    "!**/*.ts",
+    "!**/*.log",
+    "!**/mediamtx.log",
+    "!server/temp_sync/**/*",
+    "!server/migrations/**/*",
+    "!server/node_modules/**/test/**",
+    "!server/node_modules/**/tests/**",
+    "!server/node_modules/**/docs/**",
+    "!server/node_modules/**/example/**",
+    "!server/node_modules/**/examples/**",
+    "!server/node_modules/**/.bin/**",
+    "!server/node_modules/**/README*",
+    "!server/node_modules/nodemon/**/*"
+  ],
+  "extraResources": [
+    {
+      "from": "mediamtx.exe",
+      "to": "mediamtx.exe"
+    },
+    {
+      "from": "mediamtx.yml",
+      "to": "mediamtx.yml"
+    }
+  ],
+  "win": {
+    "icon": "build/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "dir",
+        "arch": ["x64"]
+      }
+    ],
+    "requestedExecutionLevel": "asInvoker"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "deleteAppDataOnUninstall": false,
+    "installerIcon": "build/icon.ico",
+    "uninstallerIcon": "build/icon.ico",
+    "installerHeaderIcon": "build/icon.ico",
+    "shortcutName": "Dharani Cotton Mills",
+    "artifactName": "Dharani_Weighbridge_Setup_${version}.exe"
+  },
+  "portable": {
+    "artifactName": "Dharani_Weighbridge_Portable_${version}.exe"
+  }
+}

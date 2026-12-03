@@ -65,6 +65,7 @@ export interface WeighbridgeSession {
   deduction?: number;
   charges?: number;
   vehicleType?: string;
+  quality?: string;
   bagsBales?: string;
   agent?: string;
   village?: string;
@@ -130,6 +131,7 @@ export interface WeighSlip {
   deduction?: number;
   charges?: number;
   vehicleType?: string;
+  quality?: string;
   agent?: string;
   chessNo?: string;
   chessName?: string;

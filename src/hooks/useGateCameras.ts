@@ -3,131 +3,105 @@ import { api } from '@/lib/api';
 import { CameraFeed } from '@/types/anpr';
 
 export function useGateCameras() {
-  const [cameras, setCameras] = useState<CameraFeed[]>([
-    {
-      id: "cam_gate_1",
-      name: "ANPR Camera (192.168.0.101)",
-      location: "Gate Entry - ANPR Lane",
-      status: "online",
-      ipAddress: "192.168.0.101",
-    },
-    {
-      id: "cam_gate_2",
-      name: "IP Camera (192.168.0.99)",
-      location: "Gate Entry - Overview",
-      status: "online",
-      ipAddress: "192.168.0.99",
-    },
-  ]);
+  const [cameras, setCameras] = useState<CameraFeed[]>([]);
   const [initialized, setInitialized] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const initializeGateCameras = useCallback(async () => {
     try {
-      // Fetch devices from MySQL database
+      // Fetch all configured cameras from MySQL database
       const dbCameras = await api.getCameras();
       
       if (Array.isArray(dbCameras) && dbCameras.length > 0) {
-        const gateList = dbCameras
-          .filter((c: any) => c.device_id === 'cam_gate_1' || c.device_id === 'cam_gate_2' || c.location === 'entry')
-          .map((c: any) => ({
-            id: c.device_id || c.id,
-            name: c.name || (c.device_id === 'cam_gate_1' ? 'ANPR Camera (192.168.0.101)' : 'IP Camera (192.168.0.99)'),
-            location: c.location === 'entry' ? 'Gate Entry Lane' : (c.location || 'Main Gate'),
+        const fullList: CameraFeed[] = dbCameras.map((c: any, index: number) => {
+          const devId = c.device_id || c.id || `cam_${index + 1}`;
+          const ip = c.ip_address || '';
+          const fallbackRtsp = ip ? `rtsp://admin:••••••••@${ip}:554/ch1/main/av_stream` : '';
+          const directUrl = c.direct_url || c.rtsp_url || fallbackRtsp;
+
+          // Normalize HLS URL so it always ends with /index.m3u8 without trailing slashes
+          let cleanHls = (c.hls_proxy_url || '').trim();
+          while (cleanHls.endsWith('/')) cleanHls = cleanHls.slice(0, -1);
+          const slug = devId.toLowerCase().includes('scale') ? 'cam2' : (devId.toLowerCase().includes('3') ? 'cam3' : `cam${index + 1}`);
+          if (cleanHls.includes(':8888/')) {
+            const rawSlug = cleanHls.split(':8888/')[1].replace(/\/+$/, '').replace(/\/index\.m3u8$/, '');
+            cleanHls = `/hls/${rawSlug || slug}/index.m3u8`;
+          } else if (!cleanHls) {
+            cleanHls = `/hls/${slug}/index.m3u8`;
+          } else if (!cleanHls.endsWith('.m3u8')) {
+            cleanHls = `${cleanHls}/index.m3u8`;
+          }
+
+          return {
+            id: devId,
+            name: c.name || `Camera ${devId}`,
+            location: c.location || 'Main Gate',
             status: (c.status || 'online') as 'online' | 'offline' | 'error',
-            ipAddress: c.ip_address || (c.device_id === 'cam_gate_1' ? '192.168.0.101' : '192.168.0.99'),
-          }));
-
-        if (gateList.length > 0) {
-          setCameras(gateList);
-        }
-      }
-
-      // Ensure RTSP configs exist with correct URLs
-      try {
-        const c1 = await api.getRTSPConfig('cam_gate_1');
-        if (!c1 || !c1.hls_proxy_url) {
-          await api.saveRTSPConfig({
-            device_id: 'cam_gate_1',
-            enabled: true,
-            direct_url: 'rtsp://admin:Password@123@192.168.0.101:554/ch1/main/av_stream',
-            use_direct_url: true,
-            port: 554,
-            username: 'admin',
-            password: 'Password@123',
-            stream_path: '/ch1/main/av_stream',
-            transport: 'tcp',
-            reconnect_interval: 5,
-            buffer_size: 1024,
-            low_latency_mode: true,
-            hls_proxy_url: 'http://localhost:8888/cam1/index.m3u8',
-          });
-        }
-      } catch {
-        // save default
-        await api.saveRTSPConfig({
-          device_id: 'cam_gate_1',
-          enabled: true,
-          direct_url: 'rtsp://admin:Password@123@192.168.0.101:554/ch1/main/av_stream',
-          use_direct_url: true,
-          port: 554,
-          username: 'admin',
-          password: 'Password@123',
-          stream_path: '/ch1/main/av_stream',
-          transport: 'tcp',
-          reconnect_interval: 5,
-          buffer_size: 1024,
-          low_latency_mode: true,
-          hls_proxy_url: 'http://localhost:8888/cam1/index.m3u8',
+            ipAddress: ip,
+            ip_address: ip,
+            direct_url: directUrl,
+            rtsp_url: directUrl,
+            streamUrl: directUrl,
+            stream_url: directUrl,
+            hls_proxy_url: cleanHls,
+            model: c.model || 'IP Camera',
+            port: c.rtsp_port || 554,
+          };
         });
-      }
 
-      try {
-        const c2 = await api.getRTSPConfig('cam_gate_2');
-        if (!c2 || !c2.hls_proxy_url) {
-          await api.saveRTSPConfig({
-            device_id: 'cam_gate_2',
-            enabled: true,
-            direct_url: 'rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101',
-            use_direct_url: true,
-            port: 554,
-            username: 'admin',
-            password: 'Password@123',
-            stream_path: '/Streaming/Channels/101',
-            transport: 'tcp',
-            reconnect_interval: 5,
-            buffer_size: 1024,
-            low_latency_mode: true,
-            hls_proxy_url: 'http://localhost:8888/cam2/index.m3u8',
-          });
-        }
-      } catch {
-        await api.saveRTSPConfig({
-          device_id: 'cam_gate_2',
-          enabled: true,
-          direct_url: 'rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101',
-          use_direct_url: true,
-          port: 554,
-          username: 'admin',
-          password: 'Password@123',
-          stream_path: '/Streaming/Channels/101',
-          transport: 'tcp',
-          reconnect_interval: 5,
-          buffer_size: 1024,
-          low_latency_mode: true,
-          hls_proxy_url: 'http://localhost:8888/cam2/index.m3u8',
-        });
+        setCameras(fullList);
+      } else {
+        setCameras([]);
       }
-
       setInitialized(true);
     } catch (error) {
       console.error('Error initializing gate cameras:', error);
       setInitialized(true);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    let active = true;
+
     initializeGateCameras();
+
+    // 1. Cross-tab BroadcastChannel listener for instant sync with Device Config
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel('rmc_camera_sync');
+      channel.onmessage = (event) => {
+        if (!active) return;
+        console.log('📡 [GateCameras] Camera configuration change received via BroadcastChannel:', event.data);
+        initializeGateCameras();
+      };
+    } catch (e) {
+      // BroadcastChannel unsupported fallback
+    }
+
+    // 2. Same-window custom event listener
+    const handleCustomSync = () => {
+      if (!active) return;
+      console.log('📡 [GateCameras] Camera configuration change received via window event');
+      initializeGateCameras();
+    };
+    window.addEventListener('rmc_camera_sync', handleCustomSync);
+
+    // 3. Periodic polling fallback every 4 seconds to catch external DB updates
+    const interval = setInterval(() => {
+      if (active) {
+        initializeGateCameras();
+      }
+    }, 4000);
+
+    return () => {
+      active = false;
+      if (channel) channel.close();
+      window.removeEventListener('rmc_camera_sync', handleCustomSync);
+      clearInterval(interval);
+    };
   }, [initializeGateCameras]);
 
-  return { cameras, initialized, refreshCameras: initializeGateCameras };
+  return { cameras, initialized, loading, refreshCameras: initializeGateCameras };
 }

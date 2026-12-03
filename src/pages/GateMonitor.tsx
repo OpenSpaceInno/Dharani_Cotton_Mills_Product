@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { LogIn, Activity, Loader2, RefreshCw, CloudDownload, Trash2 } from "lucide-react";
+import { LogIn, Activity, Loader2, RefreshCw, CloudDownload, Trash2, Camera } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -8,32 +8,75 @@ import { SimplePlateDisplay } from "@/components/gate/SimplePlateDisplay";
 import { useGateCameras } from "@/hooks/useGateCameras";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
+import { useAuth } from "@/contexts/AuthContext";
 
 const GateMonitor = () => {
+  const { canAccessRoute, hasPermission, role, user } = useAuth();
+  const isGateOperator = role?.id === "gate_operator" || user?.roleId === "gate_operator";
+  const canConfigureDevices = canAccessRoute("/device-config") || hasPermission("config:manage");
+
   const { cameras, initialized } = useGateCameras();
   const [dbInitialized, setDbInitialized] = useState(false);
   const [checkingDb, setCheckingDb] = useState(true);
   const [detectedPlate, setDetectedPlate] = useState<string>("");
   const [detectedConfidence, setDetectedConfidence] = useState<number>(0);
+  const [detectedTimestamp, setDetectedTimestamp] = useState<string>("");
   const [isConnected] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const manualCaptureRef = useRef<(() => void) | null>(null);
+  const lastPlateRef = useRef<string>("");
 
   useEffect(() => {
     checkDatabaseTables();
   }, []);
 
-  // Synchronize real ANPR events from FTP Camera Watcher & Backend
+  const isPlatform1Camera = (camera: { id?: string; device_id?: string; name?: string; location?: string; ip_address?: string; direct_url?: string; rtsp_url?: string }) => {
+    const id = (camera.device_id || camera.id || '').toLowerCase();
+    const name = (camera.name || '').toLowerCase();
+    const loc = (camera.location || '').toLowerCase();
+    const ip = (camera.ip_address || '').toLowerCase();
+    const rtsp = `${camera.direct_url || ''} ${camera.rtsp_url || ''}`.toLowerCase();
+    return (
+      ip.includes('192.168.10.202') ||
+      rtsp.includes('192.168.10.202') ||
+      id === 'cam_scale_1' ||
+      loc.includes('platform 1') ||
+      name.includes('platform 1') ||
+      name.includes('scale')
+    );
+  };
+
+  // Synchronize real ANPR events from Weighbridge Platform 1 Camera (192.168.10.202) & Backend occupancy
   useEffect(() => {
     let active = true;
+
+    const clearActivePlate = () => {
+      const hadPlate = Boolean(lastPlateRef.current);
+      lastPlateRef.current = '';
+      setDetectedPlate('');
+      setDetectedConfidence(0);
+      setDetectedTimestamp('');
+      if (hadPlate) {
+        try {
+          localStorage.removeItem('rmc_gate_latest_vehicle');
+          const bc = new BroadcastChannel('rmc_gate_sync');
+          bc.postMessage({ type: 'GATE_VEHICLE_CLEARED' });
+          bc.close();
+        } catch (e) {}
+      }
+    };
 
     const fetchLatestGate = async () => {
       try {
         const res = await api.getLatestGateVehicle();
         if (!active) return;
-        if (res && res.success && res.vehicleRegNo) {
+        if (res && res.success && res.vehicleRegNo && res.vehicleOnPlatform !== false) {
+          lastPlateRef.current = res.vehicleRegNo;
           setDetectedPlate(res.vehicleRegNo);
           setDetectedConfidence(res.confidence || 0.98);
+          setDetectedTimestamp(res.timestamp || '');
+        } else {
+          clearActivePlate();
         }
       } catch (err) {
         // Silently catch
@@ -41,7 +84,7 @@ const GateMonitor = () => {
     };
 
     fetchLatestGate();
-    const interval = setInterval(fetchLatestGate, 3000);
+    const interval = setInterval(fetchLatestGate, 2000);
 
     // Cross-tab broadcast listener
     let channel: BroadcastChannel | null = null;
@@ -50,11 +93,11 @@ const GateMonitor = () => {
       channel.onmessage = (event) => {
         if (!active) return;
         if (event.data?.type === 'GATE_VEHICLE_DETECTED' && event.data.vehicleRegNo) {
-          setDetectedPlate(event.data.vehicleRegNo);
-          setDetectedConfidence(event.data.confidence || 0.98);
+          fetchLatestGate();
         } else if (event.data?.type === 'GATE_VEHICLE_CLEARED') {
           setDetectedPlate('');
           setDetectedConfidence(0);
+          setDetectedTimestamp('');
         }
       };
     } catch (e) {}
@@ -89,9 +132,10 @@ const GateMonitor = () => {
       const res = await api.syncFtpNow(true);
       if (res && res.success && res.detection?.vehicleRegNo) {
         const plate = res.detection.vehicleRegNo;
+        const imageUrl = res.detection.imageUrl || res.detection.evidenceImageUrl || (res.detection.fileName ? `/snapshots/${res.detection.fileName}` : '');
         setDetectedPlate(plate);
         setDetectedConfidence(0.98);
-        handlePlateDetected(plate, 0.98);
+        handlePlateDetected(plate, 0.98, imageUrl);
         toast.success(`FTP Camera Synced: ${plate}`, {
           description: `Real vehicle detected from FTP file ${res.detection.fileName || 'camera upload'}`,
         });
@@ -125,45 +169,63 @@ const GateMonitor = () => {
     } catch (err) {}
   };
 
-  // Handle plate detection from live camera
-  const handlePlateDetected = (plate: string, confidence: number) => {
-    console.log('✅ Plate detected and displayed:', plate, 'Confidence:', confidence);
-    setDetectedPlate(plate);
-    setDetectedConfidence(confidence);
+  // Handle plate detection from Weighbridge Platform 1 live camera (192.168.10.202)
+  const handlePlateDetected = async (plate: string, confidence: number, imageUrl?: string, cameraId?: string) => {
+    const hasPlatform1 = cameras.some(isPlatform1Camera);
+    const matchedCam = cameras.find(c => c.id === cameraId || (c as any).device_id === cameraId);
+    if (hasPlatform1 && cameraId && !isPlatform1Camera(matchedCam || { id: cameraId })) {
+      return;
+    }
 
     const cleanPlate = plate.replace(/\s+/g, '').toUpperCase();
+    const resolvedCamId = cameraId || 'cam_scale_1';
 
-    // 1. Sync to localStorage for immediate cross-tab access
     try {
-      localStorage.setItem('rmc_gate_latest_vehicle', JSON.stringify({
+      await api.postLatestGateVehicle({
         vehicleRegNo: cleanPlate,
         confidence,
-        timestamp: new Date().toISOString()
-      }));
-    } catch (e) {}
-
-    // 2. Post to backend API so Weighbridge can fetch from database
-    api.postLatestGateVehicle({
-      vehicleRegNo: cleanPlate,
-      confidence,
-      source: 'Gate Entry ANPR Camera (FTP)'
-    }).catch(err => console.warn('Could not post gate vehicle to backend:', err));
-
-    // 3. Broadcast real-time event to Weighbridge module
-    try {
-      const channel = new BroadcastChannel('rmc_gate_sync');
-      channel.postMessage({
-        type: 'GATE_VEHICLE_DETECTED',
-        vehicleRegNo: cleanPlate,
-        confidence,
-        timestamp: new Date().toISOString()
+        cameraId: resolvedCamId,
+        source: 'Weighbridge Platform 1 Camera (192.168.10.202)',
+        imageUrl: imageUrl || ''
       });
-      channel.close();
-    } catch (e) {}
 
-    window.dispatchEvent(new CustomEvent('rmc_gate_vehicle_detected', {
-      detail: { vehicleRegNo: cleanPlate, confidence }
-    }));
+      // Only display if a vehicle is currently active on the weighbridge platform
+      const latest = await api.getLatestGateVehicle().catch(() => null);
+      if (latest && latest.success && latest.vehicleRegNo && latest.vehicleOnPlatform !== false) {
+        lastPlateRef.current = latest.vehicleRegNo;
+        setDetectedPlate(latest.vehicleRegNo);
+        setDetectedConfidence(latest.confidence || confidence);
+        setDetectedTimestamp(latest.timestamp || '');
+
+        try {
+          localStorage.setItem('rmc_gate_latest_vehicle', JSON.stringify({
+            vehicleRegNo: latest.vehicleRegNo,
+            confidence: latest.confidence || confidence,
+            imageUrl: imageUrl || '',
+            timestamp: new Date().toISOString()
+          }));
+          const channel = new BroadcastChannel('rmc_gate_sync');
+          channel.postMessage({
+            type: 'GATE_VEHICLE_DETECTED',
+            vehicleRegNo: latest.vehicleRegNo,
+            confidence: latest.confidence || confidence,
+            imageUrl: imageUrl || '',
+            timestamp: new Date().toISOString()
+          });
+          channel.close();
+        } catch (e) {}
+
+        window.dispatchEvent(new CustomEvent('rmc_gate_vehicle_detected', {
+          detail: { vehicleRegNo: latest.vehicleRegNo, confidence: latest.confidence || confidence, imageUrl: imageUrl || '' }
+        }));
+      } else {
+        setDetectedPlate('');
+        setDetectedConfidence(0);
+        setDetectedTimestamp('');
+      }
+    } catch (err) {
+      console.warn('Could not post gate vehicle to backend:', err);
+    }
   };
 
   // Handle manual capture
@@ -211,9 +273,6 @@ const GateMonitor = () => {
           <LogIn className="h-8 w-8 text-primary" />
           <div>
             <h1 className="text-3xl font-bold text-foreground">Gate Monitor</h1>
-            <p className="text-muted-foreground">
-              Live ANPR feed with auto-fill and manual override
-            </p>
           </div>
         </div>
 
@@ -247,124 +306,57 @@ const GateMonitor = () => {
               <h1 className="text-3xl font-bold tracking-tight text-foreground">Gate Monitor</h1>
               <Badge variant="outline" className="border-emerald-500/40 text-emerald-500 text-xs gap-1 font-mono">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                DUAL CAMERA
+                {cameras.length === 1 ? '1 CONFIGURED CAMERA' : `${cameras.length} CONFIGURED CAMERAS`}
               </Badge>
             </div>
-            <p className="text-sm text-muted-foreground mt-0.5">
-              Live ANPR feed with automatic plate detection, overview monitoring, and manual override
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
-          <Button 
-            variant="outline" 
-            size="sm" 
-            className="text-xs gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
-            onClick={handleSyncFtpNow}
-            disabled={isProcessing}
-            title="Fetch latest real ANPR detection from FTP server"
-          >
-            <CloudDownload className="h-3.5 w-3.5" />
-            Sync FTP Camera
-          </Button>
-          {detectedPlate && (
-            <Button 
-              variant="outline" 
-              size="sm" 
-              className="text-xs gap-1.5 text-muted-foreground hover:text-destructive hover:border-destructive/40"
-              onClick={handleClearVehicle}
-              title="Clear current vehicle from Gate Monitor"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Clear Vehicle
-            </Button>
-          )}
-          <Button 
-            variant="outline" 
-            size="sm" 
-            className="text-xs gap-1.5"
-            onClick={() => window.location.href = '/device-config'}
-          >
-            Configure Devices
-          </Button>
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border bg-card">
-            <Activity className="h-4 w-4 text-emerald-500 animate-pulse" />
-            <span className="text-xs font-medium text-emerald-500">Live Gateway Active</span>
           </div>
         </div>
       </div>
 
-      {/* Camera Hardware Network Status Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-lg border bg-card/60 backdrop-blur-sm text-xs">
-        <div className="flex items-center justify-between p-2 rounded-md bg-muted/40 border">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping" />
-            <div>
-              <p className="font-semibold text-foreground">ANPR Camera</p>
-              <p className="text-muted-foreground font-mono">192.168.0.101:554 (RTSP)</p>
-            </div>
-          </div>
-          <Button 
-            variant="ghost" 
-            size="sm" 
-            className="h-7 px-2 text-[11px]" 
-            onClick={() => window.open('http://192.168.0.101', '_blank')}
-          >
-            Web UI ↗
-          </Button>
-        </div>
-
-        <div className="flex items-center justify-between p-2 rounded-md bg-muted/40 border">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-ping" />
-            <div>
-              <p className="font-semibold text-foreground">IP Overview Camera</p>
-              <p className="text-muted-foreground font-mono">192.168.0.99:554 (RTSP)</p>
-            </div>
-          </div>
-          <Button 
-            variant="ghost" 
-            size="sm" 
-            className="h-7 px-2 text-[11px]" 
-            onClick={() => window.open('http://192.168.0.99', '_blank')}
-          >
-            Web UI ↗
-          </Button>
-        </div>
-
-        <div className="flex items-center justify-between p-2 rounded-md bg-muted/40 border">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-sky-500" />
-            <div>
-              <p className="font-semibold text-foreground">MediaMTX HLS Gateway</p>
-              <p className="text-muted-foreground font-mono">http://localhost:8888</p>
-            </div>
-          </div>
-          <Badge variant="secondary" className="text-[10px] font-mono">LOW LATENCY</Badge>
-        </div>
-      </div>
+      {/* Camera Hardware Network Status Bar hidden for clean gate security monitoring view */}
 
       {/* Main Grid Layout */}
       <div className="grid grid-cols-1 gap-6">
         {/* Live Camera Feeds */}
-        {initialized ? (
+        {!initialized ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {cameras.map((camera) => (
+            {[1, 2].map((n) => (
+              <div key={n} className="aspect-video bg-muted rounded-lg flex items-center justify-center">
+                <Loader2 className="h-8 w-8 animate-spin text-primary" />
+              </div>
+            ))}
+          </div>
+        ) : cameras.length === 0 ? (
+          <div className="p-8 border border-dashed rounded-lg bg-card/40 text-center space-y-4">
+            <div className="mx-auto w-12 h-12 rounded-full bg-muted flex items-center justify-center">
+              <Camera className="h-6 w-6 text-muted-foreground" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-foreground">No Cameras Configured</h3>
+              <p className="text-sm text-muted-foreground max-w-md mx-auto mt-1">
+                You have not registered any cameras in Device Config yet. Register your IP or ANPR cameras to view live CCTV streams and automated gate recognition.
+              </p>
+            </div>
+            {canConfigureDevices ? (
+              <Button onClick={() => window.location.href = '/device-config'} className="gap-2">
+                Configure Cameras Now
+              </Button>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Please contact your Plant Administrator to configure cameras in Device Config.
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className={`grid grid-cols-1 ${cameras.length > 1 ? 'md:grid-cols-2' : ''} gap-6`}>
+            {cameras.map((camera, idx) => (
               <LiveFeedViewer 
                 key={camera.id} 
                 camera={camera}
-                enableANPR={camera.id === 'cam_gate_1'}
+                enableANPR={isPlatform1Camera(camera) || (!cameras.some(isPlatform1Camera) && idx === 0)}
                 onPlateDetected={handlePlateDetected}
                 onRegisterCapture={registerManualCapture}
               />
-            ))}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {cameras.map((camera) => (
-              <div key={camera.id} className="aspect-video bg-muted rounded-lg flex items-center justify-center">
-                <Loader2 className="h-8 w-8 animate-spin text-primary" />
-              </div>
             ))}
           </div>
         )}
@@ -373,8 +365,7 @@ const GateMonitor = () => {
         <SimplePlateDisplay 
           plateNumber={detectedPlate}
           confidence={detectedConfidence}
-          onManualCapture={handleManualCapture}
-          isProcessing={isProcessing}
+          timestamp={detectedTimestamp}
         />
       </div>
     </div>

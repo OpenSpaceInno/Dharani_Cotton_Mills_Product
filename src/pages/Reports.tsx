@@ -1,1019 +1,1365 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { 
-  Search, 
-  ArrowUp, 
-  ArrowDown, 
-  CheckSquare, 
-  Square, 
-  Save, 
-  X, 
-  Users, 
-  FileText, 
-  Scale, 
-  Download, 
-  RefreshCw, 
-  AlertCircle,
-  Truck,
-  Printer,
-  ChevronRight,
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import {
+  FileText,
+  Download,
+  Search,
+  RotateCcw,
+  TrendingUp,
+  Scale,
+  Users,
+  Layers,
+  ShieldAlert,
+  ArrowRight,
+  Clock,
   Filter,
-  CheckCircle2,
+  CheckCircle,
   Calendar,
-  ListOrdered,
-  Table as TableIcon
-} from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { useToast } from '@/hooks/use-toast';
-import { api } from '@/lib/api';
-import { 
-  ReportFieldConfig, 
-  WeighmentReportTransaction, 
-  ReportFilterParams, 
-  PartyTotalsResponse, 
-  PartyTotalItem 
-} from '@/types/reports';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
-
-// Initial default list of 47 fields in exact screenshot order
-const DEFAULT_47_FIELDS: ReportFieldConfig[] = [
-  { sNo: 1, fieldKey: 'TransactionNo', fieldName: 'TransactionNo', isSelected: true, displayOrder: 1 },
-  { sNo: 2, fieldKey: 'FDate', fieldName: 'FDate', isSelected: true, displayOrder: 2 },
-  { sNo: 3, fieldKey: 'Charges', fieldName: 'Charges', isSelected: false, displayOrder: 3 },
-  { sNo: 4, fieldKey: 'VehicleNo', fieldName: 'VehicleNo', isSelected: true, displayOrder: 4 },
-  { sNo: 5, fieldKey: 'PartyName', fieldName: 'PartyName', isSelected: true, displayOrder: 5 },
-  { sNo: 6, fieldKey: 'Product', fieldName: 'Product', isSelected: true, displayOrder: 6 },
-  { sNo: 7, fieldKey: 'FTime', fieldName: 'FTime', isSelected: true, displayOrder: 7 },
-  { sNo: 8, fieldKey: 'FWeight', fieldName: 'FWeight', isSelected: true, displayOrder: 8 },
-  { sNo: 9, fieldKey: 'SDate', fieldName: 'SDate', isSelected: false, displayOrder: 9 },
-  { sNo: 10, fieldKey: 'STime', fieldName: 'STime', isSelected: false, displayOrder: 10 },
-  { sNo: 11, fieldKey: 'SWeight', fieldName: 'SWeight', isSelected: true, displayOrder: 11 },
-  { sNo: 12, fieldKey: 'Status', fieldName: 'Status', isSelected: true, displayOrder: 12 },
-  { sNo: 13, fieldKey: 'FWUser', fieldName: 'FWUser', isSelected: false, displayOrder: 13 },
-  { sNo: 14, fieldKey: 'SWUser', fieldName: 'SWUser', isSelected: false, displayOrder: 14 },
-  { sNo: 15, fieldKey: 'NettWeight', fieldName: 'NettWeight', isSelected: true, displayOrder: 15 },
-  { sNo: 16, fieldKey: 'lesswt', fieldName: 'lesswt', isSelected: false, displayOrder: 16 },
-  { sNo: 17, fieldKey: 'Finwt', fieldName: 'Finwt', isSelected: false, displayOrder: 17 },
-  { sNo: 18, fieldKey: 'MoisRate', fieldName: 'MoisRate', isSelected: false, displayOrder: 18 },
-  { sNo: 19, fieldKey: 'Amount', fieldName: 'Amount', isSelected: true, displayOrder: 19 },
-  { sNo: 20, fieldKey: 'IMAGE1', fieldName: 'IMAGE1', isSelected: false, displayOrder: 20 },
-  { sNo: 21, fieldKey: 'IMAGE2', fieldName: 'IMAGE2', isSelected: false, displayOrder: 21 },
-  { sNo: 22, fieldKey: 'IMAGE3', fieldName: 'IMAGE3', isSelected: false, displayOrder: 22 },
-  { sNo: 23, fieldKey: 'IMAGE4', fieldName: 'IMAGE4', isSelected: false, displayOrder: 23 },
-  { sNo: 24, fieldKey: 'udt', fieldName: 'udt', isSelected: false, displayOrder: 24 },
-  { sNo: 25, fieldKey: 'Deduction', fieldName: 'Deduction', isSelected: false, displayOrder: 25 },
-  { sNo: 26, fieldKey: 'LocationName', fieldName: 'LocationName', isSelected: false, displayOrder: 26 },
-  { sNo: 27, fieldKey: 'CultivatorName', fieldName: 'CultivatorName', isSelected: true, displayOrder: 27 },
-  { sNo: 28, fieldKey: 'LoadSlipNo', fieldName: 'LoadSlipNo', isSelected: true, displayOrder: 28 },
-  { sNo: 29, fieldKey: 'BagsBales', fieldName: 'BagsBales', isSelected: true, displayOrder: 29 },
-  { sNo: 30, fieldKey: 'Rate', fieldName: 'Rate', isSelected: true, displayOrder: 30 },
-  { sNo: 31, fieldKey: 'Moisture', fieldName: 'Moisture', isSelected: true, displayOrder: 31 },
-  { sNo: 32, fieldKey: 'ChessNo', fieldName: 'ChessNo', isSelected: true, displayOrder: 32 },
-  { sNo: 33, fieldKey: 'ChessName', fieldName: 'ChessName', isSelected: false, displayOrder: 33 },
-  { sNo: 34, fieldKey: 'ChessAmount', fieldName: 'ChessAmount', isSelected: true, displayOrder: 34 },
-  { sNo: 35, fieldKey: 'FatherName', fieldName: 'FatherName', isSelected: false, displayOrder: 35 },
-  { sNo: 36, fieldKey: 'Mandal', fieldName: 'Mandal', isSelected: false, displayOrder: 36 },
-  { sNo: 37, fieldKey: 'Village', fieldName: 'Village', isSelected: true, displayOrder: 37 },
-  { sNo: 38, fieldKey: 'BankName', fieldName: 'BankName', isSelected: false, displayOrder: 38 },
-  { sNo: 39, fieldKey: 'BranchName', fieldName: 'BranchName', isSelected: false, displayOrder: 39 },
-  { sNo: 40, fieldKey: 'IFSCODE', fieldName: 'IFSCODE', isSelected: false, displayOrder: 40 },
-  { sNo: 41, fieldKey: 'TraderName', fieldName: 'TraderName', isSelected: false, displayOrder: 41 },
-  { sNo: 42, fieldKey: 'AllotedMil', fieldName: 'AllotedMil', isSelected: false, displayOrder: 42 },
-  { sNo: 43, fieldKey: 'AccountNo', fieldName: 'AccountNo', isSelected: false, displayOrder: 43 },
-  { sNo: 44, fieldKey: 'Heap', fieldName: 'Heap', isSelected: false, displayOrder: 44 },
-  { sNo: 45, fieldKey: 'FinalRate', fieldName: 'FinalRate', isSelected: false, displayOrder: 45 },
-  { sNo: 46, fieldKey: 'MobileNo', fieldName: 'MobileNo', isSelected: true, displayOrder: 46 },
-  { sNo: 47, fieldKey: 'FinalWeight', fieldName: 'FinalWeight', isSelected: false, displayOrder: 47 }
-];
+  IndianRupee,
+  Truck,
+  Eye,
+  BarChart3,
+  CheckCircle2,
+  AlertCircle
+} from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useAuth } from "@/hooks/useAuth";
+import { canUserPrintImages, isSuperAdminRole } from "@/types/auth";
+import { useCompany } from "@/contexts/CompanyContext";
+import { useToast } from "@/hooks/use-toast";
+import { api } from "@/lib/api";
+import { IndustrialWeighSlipModal } from "@/components/weighbridge/IndustrialWeighSlipModal";
+import { WeighSlip, WeighbridgeSession } from "@/types/weighbridge";
+import { useNavigate } from "react-router-dom";
+import { formatToDDMMYYYY, formatToHHMMSS, formatReportDateTime } from "@/utils/dateTimeFormatters";
 
 export default function Reports() {
-  const navigate = useNavigate();
+  const { role, user, isLoading: authLoading, hasPermission } = useAuth();
+  const { company } = useCompany();
   const { toast } = useToast();
+  const navigate = useNavigate();
 
-  // 1. Report fields state
-  const [fields, setFields] = useState<ReportFieldConfig[]>(DEFAULT_47_FIELDS);
-  const [highlightedFieldKey, setHighlightedFieldKey] = useState<string>('TransactionNo');
-  const [isLoadingFields, setIsLoadingFields] = useState(false);
-  const [isSavingFields, setIsSavingFields] = useState(false);
+  const isSuperAdmin = isSuperAdminRole(user, role);
+  const canExportReports = isSuperAdmin || hasPermission("reports:export");
+  const canViewSlipButton = isSuperAdmin || hasPermission("reports:view_slip") || hasPermission("weighbridge:print");
+  const canTabRegister = isSuperAdmin || hasPermission("reports:tab_register");
+  const canTabTrips = isSuperAdmin || hasPermission("reports:tab_trips");
+  const canTabLedger = isSuperAdmin || hasPermission("reports:tab_ledger");
+  const canTabCommodities = isSuperAdmin || hasPermission("reports:tab_commodities");
 
-  // 2. Conditions / Filters State
-  const [filterParams, setFilterParams] = useState<ReportFilterParams>({
-    dateFrom: '2026-11-12',
-    dateTo: new Date().toISOString().split('T')[0],
-    partyName: '',
-    product: '',
-    status: '',
-    transNoFrom: '',
-    transNoTo: '',
-    vehicleNo: '',
-    fwUser: '',
-    swUser: '',
-    firstDateWise: true
+  // Role Security Check: Strictly Super Admin, or permitted by role modules / permissions
+  const isAdmin =
+    !role ||
+    isSuperAdmin ||
+    hasPermission("reports:export") ||
+    hasPermission("reports:tab_register") ||
+    hasPermission("reports:tab_trips") ||
+    hasPermission("reports:tab_ledger") ||
+    hasPermission("reports:tab_commodities") ||
+    (Array.isArray(role?.modules) && role?.modules.includes("/reports"));
+
+  // Active Tab State
+  const [currentTab, setCurrentTab] = useState<string>(() => {
+    if (canTabRegister) return "register";
+    if (canTabTrips) return "vehicleTrips";
+    if (canTabLedger) return "partyLedger";
+    if (canTabCommodities) return "commodities";
+    return "register";
   });
 
-  // Filter dropdown options loaded from API
+  useEffect(() => {
+    const allowedTabs: Record<string, boolean> = {
+      register: canTabRegister,
+      vehicleTrips: canTabTrips,
+      partyLedger: canTabLedger,
+      commodities: canTabCommodities,
+    };
+    if (!allowedTabs[currentTab]) {
+      const firstAllowed = (["register", "vehicleTrips", "partyLedger", "commodities"] as const).find(t => allowedTabs[t]);
+      if (firstAllowed) setCurrentTab(firstAllowed);
+    }
+  }, [currentTab, canTabRegister, canTabTrips, canTabLedger, canTabCommodities]);
+
+  // Filter States
+  const getTodayISO = () => new Date().toISOString().split("T")[0];
+  const [dateFrom, setDateFrom] = useState<string>(getTodayISO());
+  const [dateTo, setDateTo] = useState<string>(getTodayISO());
+  const [activeDatePreset, setActiveDatePreset] = useState<string>("today");
+
+  const [selectedParty, setSelectedParty] = useState<string>("all");
+  const [selectedMaterial, setSelectedMaterial] = useState<string>("all");
+  const [selectedStatus, setSelectedStatus] = useState<string>("all");
+  const [vehicleQuery, setVehicleQuery] = useState<string>("");
+
+  // Options populated from database
   const [filterOptions, setFilterOptions] = useState<{
     parties: string[];
     products: string[];
     statuses: string[];
-    users: string[];
   }>({
     parties: [],
     products: [],
-    statuses: [],
-    users: []
+    statuses: ["completed", "pending_2nd_weight", "cancelled"],
   });
 
-  // 3. Search Results & Table State
-  const [searchResults, setSearchResults] = useState<WeighmentReportTransaction[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
-  // View mode: 'grid' = transaction records data grid, 'layout' = Screenshot 1 configured fields view
-  const [viewMode, setViewMode] = useState<'grid' | 'layout'>('grid');
+  // Data States
+  const [records, setRecords] = useState<any[]>([]);
+  const [partyTotals, setPartyTotals] = useState<any[]>([]);
+  const [serverVehicleStats, setServerVehicleStats] = useState<any[]>([]);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [selectedSessionForModal, setSelectedSessionForModal] = useState<WeighbridgeSession | null>(null);
 
-  // 4. Party Totals Modal State
-  const [isPartyTotalOpen, setIsPartyTotalOpen] = useState(false);
-  const [partyTotalsData, setPartyTotalsData] = useState<PartyTotalsResponse | null>(null);
-  const [isLoadingPartyTotals, setIsLoadingPartyTotals] = useState(false);
+  // Quick Date Presets Handler
+  const applyDatePreset = (preset: "today" | "yesterday" | "week" | "month" | "all") => {
+    setActiveDatePreset(preset);
+    const today = new Date();
+    const toDateStr = today.toISOString().split("T")[0];
 
-  // Load field configs and filter options on mount
+    if (preset === "today") {
+      setDateFrom(toDateStr);
+      setDateTo(toDateStr);
+    } else if (preset === "yesterday") {
+      const yest = new Date();
+      yest.setDate(yest.getDate() - 1);
+      const yestStr = yest.toISOString().split("T")[0];
+      setDateFrom(yestStr);
+      setDateTo(yestStr);
+    } else if (preset === "week") {
+      const weekAgo = new Date();
+      weekAgo.setDate(weekAgo.getDate() - 7);
+      setDateFrom(weekAgo.toISOString().split("T")[0]);
+      setDateTo(toDateStr);
+    } else if (preset === "month") {
+      const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+      setDateFrom(monthStart.toISOString().split("T")[0]);
+      setDateTo(toDateStr);
+    } else if (preset === "all") {
+      setDateFrom("2024-01-01");
+      setDateTo(toDateStr);
+    }
+  };
+
+  // Load Dropdown Options
   useEffect(() => {
-    loadFieldConfigs();
-    loadFilterOptions();
-  }, []);
-
-  const loadFieldConfigs = async () => {
-    setIsLoadingFields(true);
-    try {
-      const serverFields = await api.getReportFields('default', 'weighment_report');
-      if (serverFields && serverFields.length === 47) {
-        setFields(serverFields);
-      }
-    } catch (err) {
-      console.warn('Failed to load report fields config from server, using default 47 fields:', err);
-    } finally {
-      setIsLoadingFields(false);
-    }
-  };
-
-  const loadFilterOptions = async () => {
-    try {
-      const opts = await api.getReportFilterOptions();
-      if (opts) {
-        setFilterOptions({
-          parties: opts.parties || [],
-          products: opts.products || [],
-          statuses: opts.statuses || [],
-          users: opts.users || []
-        });
-      }
-    } catch (e) {
-      console.warn('Failed to load report filter options:', e);
-    }
-  };
-
-  // Perform initial search on mount
-  useEffect(() => {
-    executeSearch();
-  }, []);
-
-  // Selected fields in their configured display order
-  const activeSelectedFields = useMemo(() => {
-    return [...fields]
-      .filter((f) => f.isSelected)
-      .sort((a, b) => a.displayOrder - b.displayOrder);
-  }, [fields]);
-
-  // Select / Deselect individual field
-  const toggleFieldSelection = (fieldKey: string) => {
-    setFields((prev) =>
-      prev.map((f) => (f.fieldKey === fieldKey ? { ...f, isSelected: !f.isSelected } : f))
-    );
-  };
-
-  // Select All / Deselect All
-  const allSelected = useMemo(() => fields.every((f) => f.isSelected), [fields]);
-  const toggleSelectAll = () => {
-    const nextState = !allSelected;
-    setFields((prev) => prev.map((f) => ({ ...f, isSelected: nextState })));
-  };
-
-  // Up & Down Ordering Controls (moves active highlighted field)
-  const handleMoveUp = () => {
-    if (!highlightedFieldKey) return;
-    setFields((prev) => {
-      const sorted = [...prev].sort((a, b) => a.displayOrder - b.displayOrder);
-      const index = sorted.findIndex((f) => f.fieldKey === highlightedFieldKey);
-      if (index <= 0) return prev; // Cannot move beyond 1st
-
-      const current = sorted[index];
-      const prevField = sorted[index - 1];
-
-      // Swap display orders
-      const tempOrder = current.displayOrder;
-      current.displayOrder = prevField.displayOrder;
-      prevField.displayOrder = tempOrder;
-
-      return [...sorted].sort((a, b) => a.sNo - b.sNo);
-    });
-  };
-
-  const handleMoveDown = () => {
-    if (!highlightedFieldKey) return;
-    setFields((prev) => {
-      const sorted = [...prev].sort((a, b) => a.displayOrder - b.displayOrder);
-      const index = sorted.findIndex((f) => f.fieldKey === highlightedFieldKey);
-      if (index < 0 || index >= sorted.length - 1) return prev; // Cannot move beyond last
-
-      const current = sorted[index];
-      const nextField = sorted[index + 1];
-
-      // Swap display orders
-      const tempOrder = current.displayOrder;
-      current.displayOrder = nextField.displayOrder;
-      nextField.displayOrder = tempOrder;
-
-      return [...sorted].sort((a, b) => a.sNo - b.sNo);
-    });
-  };
-
-  // Save Selected Fields & Display Order to Backend
-  const handleSaveSelectedFields = async () => {
-    setIsSavingFields(true);
-    try {
-      await api.saveReportFields(fields, 'default', 'weighment_report');
-      toast({
-        title: 'Fields Configuration Saved',
-        description: `Saved ${activeSelectedFields.length} selected fields and custom display order.`,
-      });
-    } catch (err: any) {
-      toast({
-        title: 'Save Warning',
-        description: `Failed to persist to database: ${err.message}. Changes kept in active session.`,
-        variant: 'destructive',
-      });
-    } finally {
-      setIsSavingFields(false);
-    }
-  };
-
-  // Search execution
-  const executeSearch = async () => {
-    setIsSearching(true);
-    setHasSearched(true);
-    try {
-      const res = await api.searchReports(filterParams);
-      if (res && res.data) {
-        setSearchResults(res.data);
-      }
-    } catch (err: any) {
-      toast({
-        title: 'Search Failed',
-        description: err.message || 'Error executing reports search',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsSearching(false);
-    }
-  };
-
-  // Party Total execution
-  const handleOpenPartyTotal = async () => {
-    setIsLoadingPartyTotals(true);
-    setIsPartyTotalOpen(true);
-    try {
-      const res = await api.getPartyTotals(filterParams);
-      if (res) {
-        setPartyTotalsData(res);
-      }
-    } catch (err: any) {
-      toast({
-        title: 'Party Totals Error',
-        description: err.message || 'Failed to calculate party totals',
-        variant: 'destructive',
-      });
-    } finally {
-      setIsLoadingPartyTotals(false);
-    }
-  };
-
-  // CSV Export for weighment transactions
-  const handleExportCSV = async () => {
-    let dataToExport = searchResults;
-    if (dataToExport.length === 0) {
-      try {
-        setIsSearching(true);
-        const res = await api.searchReports(filterParams);
-        if (res && res.data && res.data.length > 0) {
-          dataToExport = res.data;
-          setSearchResults(res.data);
+    if (!isAdmin) return;
+    api.getFilterOptions()
+      .then((opts) => {
+        if (opts) {
+          setFilterOptions({
+            parties: (opts.parties || []).filter((p: any) => typeof p === 'string' && p.trim() !== ''),
+            products: (opts.products || []).filter((p: any) => typeof p === 'string' && p.trim() !== ''),
+            statuses: (opts.statuses || []).filter((s: any) => typeof s === 'string' && s.trim() !== ''),
+          });
         }
-      } catch (e: any) {
-        console.warn('Auto search before export warning:', e);
-      } finally {
-        setIsSearching(false);
-      }
-    }
+      })
+      .catch((e) => console.warn("Could not fetch filter options:", e));
+  }, [isAdmin]);
 
-    if (dataToExport.length === 0) {
+  // Fetch Report Data
+  const fetchReportData = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoading(true);
+    try {
+      const params: Record<string, any> = {};
+      if (dateFrom) params.dateFrom = dateFrom;
+      if (dateTo) params.dateTo = dateTo;
+      if (selectedParty && selectedParty !== "all") params.partyName = selectedParty;
+      if (selectedMaterial && selectedMaterial !== "all") params.material = selectedMaterial;
+      if (selectedStatus && selectedStatus !== "all") params.status = selectedStatus;
+      if (vehicleQuery.trim()) params.vehicleNo = vehicleQuery.trim();
+
+      const [searchRes, totalsRes, vehicleRes] = await Promise.all([
+        api.searchReports(params),
+        api.getPartyTotals(params).catch(() => null),
+        api.getVehicleStats(params).catch(() => null),
+      ]);
+
+      if (searchRes && searchRes.data) {
+        setRecords(searchRes.data);
+      } else {
+        setRecords([]);
+      }
+
+      if (totalsRes && totalsRes.partyTotals) {
+        setPartyTotals(totalsRes.partyTotals);
+      } else {
+        setPartyTotals([]);
+      }
+
+      if (vehicleRes && vehicleRes.vehicleStats) {
+        setServerVehicleStats(vehicleRes.vehicleStats);
+      } else {
+        setServerVehicleStats([]);
+      }
+    } catch (err: any) {
+      console.error("Reports query error:", err);
       toast({
-        title: 'No Data to Export',
-        description: 'No weighment records found for the selected date range and criteria.',
-        variant: 'destructive',
+        title: "Report Load Failed",
+        description: err.message || "Failed to query weighment database records",
+        variant: "destructive",
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdmin, dateFrom, dateTo, selectedParty, selectedMaterial, selectedStatus, vehicleQuery, toast]);
+
+  useEffect(() => {
+    fetchReportData();
+  }, [fetchReportData]);
+
+  // Vehicle Tracking Aggregation & Per-Slip Frequency Sequencing
+  const vehicleTracking = useMemo(() => {
+    const vehGroups: Record<string, any[]> = {};
+    const freqMap = new Map<string, {
+      vehicleNo: string;
+      count: number;
+      grossKg: number;
+      tareKg: number;
+      netKg: number;
+      charges: number;
+      firstVisitTime: string;
+      lastVisitTime: string;
+      parties: Set<string>;
+      commodities: Set<string>;
+    }>();
+
+    records.forEach((r) => {
+      const rawVeh = (r.VehicleNo || r.vehicle_no || r.vehicle_reg_no || 'UNKNOWN').trim();
+      const normVeh = rawVeh.toUpperCase().replace(/\s+/g, ' ');
+      if (!vehGroups[normVeh]) {
+        vehGroups[normVeh] = [];
+      }
+      vehGroups[normVeh].push(r);
+
+      const gross = Number(r.FWeight ?? r.fWeight ?? r.gross_weight ?? r.first_weight ?? 0);
+      const tare = Number(r.SWeight ?? r.sWeight ?? r.tare_weight ?? r.second_weight ?? 0);
+      const net = Number(r.NettWeight ?? r.nettWeight ?? r.net_weight ?? r.nett_weight ?? Math.abs(gross - tare));
+      const charge = Number(r.Charges ?? r.charges ?? r.Amount ?? r.amount ?? 0);
+      const rowTime = r.FDate ? `${r.FDate} ${r.FTime || '00:00:00'}` : (r.created_at || '');
+
+      let stat = freqMap.get(normVeh);
+      if (!stat) {
+        stat = {
+          vehicleNo: rawVeh,
+          count: 0,
+          grossKg: 0,
+          tareKg: 0,
+          netKg: 0,
+          charges: 0,
+          firstVisitTime: rowTime,
+          lastVisitTime: rowTime,
+          parties: new Set<string>(),
+          commodities: new Set<string>(),
+        };
+        freqMap.set(normVeh, stat);
+      }
+
+      stat.count += 1;
+      stat.grossKg += gross;
+      stat.tareKg += tare;
+      stat.netKg += net;
+      stat.charges += charge;
+      if (rowTime && (!stat.firstVisitTime || rowTime < stat.firstVisitTime)) stat.firstVisitTime = rowTime;
+      if (rowTime && (!stat.lastVisitTime || rowTime > stat.lastVisitTime)) stat.lastVisitTime = rowTime;
+
+      const pName = r.PartyName || r.party_name;
+      if (pName && String(pName).trim() !== '') stat.parties.add(String(pName).trim());
+
+      const mat = r.Product || r.material;
+      if (mat && String(mat).trim() !== '') stat.commodities.add(String(mat).trim());
+    });
+
+    // Compute chronological slip sequence index for each transaction
+    const slipMeta = new Map<string | number, { tripSeq: number; totalVisits: number }>();
+    Object.entries(vehGroups).forEach(([normVeh, slips]) => {
+      const sorted = [...slips].sort((a, b) => {
+        const tA = Number(a.TransactionNo || a.transaction_no || 0);
+        const tB = Number(b.TransactionNo || b.transaction_no || 0);
+        return tA - tB;
+      });
+
+      sorted.forEach((slip, idx) => {
+        const idKey = slip.session_id || slip.TransactionNo || slip.transaction_no;
+        if (idKey !== undefined && idKey !== null) {
+          slipMeta.set(idKey, {
+            tripSeq: idx + 1,
+            totalVisits: sorted.length,
+          });
+        }
+      });
+    });
+
+    const list = Array.from(freqMap.values()).map((v) => ({
+      ...v,
+      partiesList: Array.from(v.parties),
+      commoditiesList: Array.from(v.commodities),
+      netMT: Number((v.netKg / 1000).toFixed(2)),
+      avgPayloadKg: v.count > 0 ? Math.round(v.netKg / v.count) : 0,
+    })).sort((a, b) => b.count - a.count || b.netKg - a.netKg);
+
+    let repeatCount = 0;
+    list.forEach((v) => {
+      if (v.count > 1) repeatCount++;
+    });
+
+    return {
+      freqMap,
+      slipMeta,
+      list,
+      uniqueCount: list.length,
+      repeatCount,
+      topVehicle: list[0]?.vehicleNo || 'None',
+      topVehicleTrips: list[0]?.count || 0,
+    };
+  }, [records]);
+
+  // Derived Summary Analytics
+  const summary = useMemo(() => {
+    const totalTransactions = records.length;
+    let totalGrossKg = 0;
+    let totalTareKg = 0;
+    let totalNetKg = 0;
+    let totalCharges = 0;
+    let completedCount = 0;
+    let pendingCount = 0;
+    const uniqueParties = new Set<string>();
+    const commodityMap: Record<string, { count: number; netKg: number }> = {};
+
+    records.forEach((r) => {
+      const gross = Number(r.FWeight ?? r.fWeight ?? r.gross_weight ?? r.first_weight ?? 0);
+      const tare = Number(r.SWeight ?? r.sWeight ?? r.tare_weight ?? r.second_weight ?? 0);
+      const net = Number(r.NettWeight ?? r.nettWeight ?? r.net_weight ?? r.nett_weight ?? Math.abs(gross - tare));
+      const charge = Number(r.Charges ?? r.charges ?? r.Amount ?? r.amount ?? 0);
+
+      totalGrossKg += gross;
+      totalTareKg += tare;
+      totalNetKg += net;
+      totalCharges += charge;
+
+      const st = String(r.Status || r.status || '').toLowerCase();
+      if (st === "completed" || st === "inward" || st === "outward") completedCount++;
+      if (st === "pending_2nd_weight" || st === "pending") pendingCount++;
+
+      const pName = r.PartyName || r.party_name;
+      if (pName && String(pName).trim() !== '') uniqueParties.add(String(pName).trim());
+
+      const mat = r.Product || r.material || "Raw Cotton (Kapas)";
+      if (!commodityMap[mat]) {
+        commodityMap[mat] = { count: 0, netKg: 0 };
+      }
+      commodityMap[mat].count++;
+      commodityMap[mat].netKg += net;
+    });
+
+    const commodityList = Object.entries(commodityMap).map(([material, data]) => ({
+      material,
+      count: data.count,
+      netMT: Number((data.netKg / 1000).toFixed(2)),
+      percentage: totalNetKg > 0 ? Math.round((data.netKg / totalNetKg) * 100) : 0,
+    })).sort((a, b) => b.netMT - a.netMT);
+
+    return {
+      totalTransactions,
+      completedCount,
+      pendingCount,
+      totalNetMT: (totalNetKg / 1000).toFixed(2),
+      totalNetQtl: (totalNetKg / 100).toFixed(2),
+      totalNetKg,
+      totalCharges,
+      uniquePartiesCount: uniqueParties.size,
+      commodityList,
+    };
+  }, [records]);
+
+  // CSV Export Handler with strict DD-MM-YYYY format and vehicle trip tracking
+  const handleExportCSV = () => {
+    if (records.length === 0) {
+      toast({
+        title: "No Data to Export",
+        description: "No records found matching current date and filter criteria.",
+        variant: "destructive",
       });
       return;
     }
 
-    const fieldsToExport = activeSelectedFields.length > 0 ? activeSelectedFields : fields.filter((f) => f.isSelected);
-    const resolvedFields = fieldsToExport.length > 0 ? fieldsToExport : fields;
-    const headers = resolvedFields.map((f) => `"${f.fieldName.replace(/"/g, '""')}"`);
+    const headers = [
+      "Slip No",
+      "Date (DD-MM-YYYY)",
+      "Time (HH:mm:ss)",
+      "Timestamp (DD-MM-YYYY HH:mm:ss)",
+      "Vehicle Reg No",
+      "Vehicle Total Visits",
+      "Trip Sequence",
+      "Party Name",
+      "Material / Commodity",
+      "Gross Weight (kg)",
+      "Tare Weight (kg)",
+      "Net Weight (kg)",
+      "Charges (INR)",
+      "Status",
+      "Operator"
+    ];
 
-    const rows = dataToExport.map((row) => {
-      return resolvedFields.map((f) => {
-        const val = (row as any)[f.fieldKey];
-        if (val === undefined || val === null) return '""';
-        return `"${String(val).replace(/"/g, '""')}"`;
-      }).join(',');
+    const rows = records.map((r, idx) => {
+      const transNo = r.TransactionNo || r.transaction_no || idx + 1;
+      const fDate = formatToDDMMYYYY(r.FDate || r.created_at);
+      const fTime = formatToHHMMSS(r.FTime || r.created_at || "00:00:00");
+      const fDateTime = formatReportDateTime(r.FDate, r.FTime, r.created_at);
+      const veh = r.VehicleNo || r.vehicle_no || r.vehicle_reg_no || "";
+      const meta = vehicleTracking.slipMeta.get(r.session_id || r.TransactionNo || r.transaction_no);
+      const totalVisits = meta?.totalVisits || 1;
+      const tripSeq = meta?.tripSeq || 1;
+      const party = r.PartyName || r.party_name || "";
+      const prod = r.Product || r.material || "";
+      const gross = Number(r.FWeight ?? r.gross_weight ?? r.first_weight ?? 0);
+      const tare = Number(r.SWeight ?? r.tare_weight ?? r.second_weight ?? 0);
+      const net = Number(r.NettWeight ?? r.net_weight ?? r.nett_weight ?? Math.abs(gross - tare));
+      const charges = Number(r.Charges ?? r.charges ?? r.Amount ?? r.amount ?? 0);
+      const status = r.Status || r.status || "";
+      const operator = r.FWUser || r.operator_name || "";
+
+      return [
+        transNo,
+        `"${fDate}"`,
+        `"${fTime}"`,
+        `"${fDateTime}"`,
+        `"${veh}"`,
+        totalVisits,
+        `"Trip ${tripSeq} of ${totalVisits}"`,
+        `"${party.replace(/"/g, '""')}"`,
+        `"${prod.replace(/"/g, '""')}"`,
+        gross,
+        tare,
+        net,
+        charges,
+        `"${status}"`,
+        `"${operator.replace(/"/g, '""')}"`
+      ];
     });
 
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((row) => row.join(","))].join("\r\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
+    const link = document.createElement("a");
     link.href = url;
-    const fromStr = filterParams.dateFrom || 'start';
-    const toStr = filterParams.dateTo || 'end';
-    link.download = `weighment_report_${fromStr}_to_${toStr}.csv`;
+    link.setAttribute("download", `Dharani_Weighment_Report_${formatToDDMMYYYY(dateFrom)}_to_${formatToDDMMYYYY(dateTo)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
     toast({
-      title: 'CSV Export Successful',
-      description: `Downloaded ${dataToExport.length} weighment records in CSV format.`,
+      title: "Report Exported",
+      description: `Downloaded ${records.length} records with vehicle tracking and DD-MM-YYYY timestamps.`,
     });
   };
 
-  // CSV Export for party totals
-  const handleExportPartyTotalsCSV = () => {
-    if (!partyTotalsData || !partyTotalsData.partyTotals.length) {
-      toast({
-        title: 'No Data to Export',
-        description: 'No party totals available to download.',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    const headers = ['Party Name', 'Total Trips', 'Total Net Weight (kg)', 'Total Final Weight (kg)', 'Total Amount (₹)'];
-    const rows = partyTotalsData.partyTotals.map((pt) => [
-      `"${(pt.partyName || '').replace(/"/g, '""')}"`,
-      pt.totalTransactions,
-      pt.totalNetWeight,
-      pt.totalFinalWeight,
-      pt.totalAmount
-    ].join(','));
-
-    const summaryRow = [
-      '"GRAND TOTAL"',
-      partyTotalsData.grandTotals.totalTransactions,
-      partyTotalsData.grandTotals.totalNetWeight,
-      partyTotalsData.grandTotals.totalFinalWeight,
-      partyTotalsData.grandTotals.totalAmount
-    ].join(',');
-
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows, summaryRow].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `party_totals_summary_${filterParams.dateFrom || 'start'}_to_${filterParams.dateTo || 'end'}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast({
-      title: 'Party Totals Exported',
-      description: `Downloaded summary for ${partyTotalsData.partyTotals.length} parties in CSV format.`,
-    });
+  // Reset Filters
+  const handleResetFilters = () => {
+    applyDatePreset("today");
+    setSelectedParty("all");
+    setSelectedMaterial("all");
+    setSelectedStatus("all");
+    setVehicleQuery("");
   };
 
-  // Format table cell values
-  const formatCellValue = (key: string, val: any) => {
-    if (val === undefined || val === null || val === '') return '—';
-    if (typeof val === 'number') {
-      if (['FWeight', 'SWeight', 'NettWeight', 'lesswt', 'Finwt', 'Deduction', 'FinalWeight'].includes(key)) {
-        return `${val.toLocaleString()} kg`;
+  // Map selected row to WeighSlip format for the modal
+  const selectedSlip = useMemo<WeighSlip | null>(() => {
+    if (!selectedSessionForModal) return null;
+    const r = selectedSessionForModal;
+    const gross = Number(r.FWeight ?? r.gross_weight ?? r.first_weight ?? 0);
+    const tare = Number(r.SWeight ?? r.tare_weight ?? r.second_weight ?? 0);
+    const net = Number(r.NettWeight ?? r.net_weight ?? Math.abs(gross - tare));
+
+    const fDate = formatToDDMMYYYY(r.FDate || r.created_at);
+    const fTime = formatToHHMMSS(r.FTime || r.created_at || '00:00:00');
+    const sDate = r.SDate ? formatToDDMMYYYY(r.SDate) : '';
+    const sTime = r.STime ? formatToHHMMSS(r.STime) : '';
+
+    return {
+      slipNumber: String(r.TransactionNo || r.transaction_no || '1'),
+      sessionId: String(r.TransactionNo || r.session_id || '1'),
+      transactionNo: Number(r.TransactionNo || r.transaction_no || 1),
+      companyName: company?.firmName || 'Dharani Cotton Mills',
+      companyAddress: company?.address || 'Vikarabad, Hyderabad, Telangana',
+      phoneNo: company?.phone || '+91 20 2712 8899',
+      partyName: r.PartyName || r.party_name || '',
+      vehicleRegNo: r.VehicleNo || r.vehicle_no || r.vehicle_reg_no || '',
+      vehicleNo: r.VehicleNo || r.vehicle_no || r.vehicle_reg_no || '',
+      material: r.Product || r.material || 'Raw Cotton (Kapas)',
+      product: r.Product || r.material || 'Raw Cotton (Kapas)',
+      firstWeight: gross,
+      firstWeightDate: fDate,
+      firstWeightTime: fTime,
+      secondWeight: tare,
+      secondWeightDate: sDate,
+      secondWeightTime: sTime,
+      nettWeight: net,
+      netWeight: net,
+      charges: Number(r.Charges ?? r.charges ?? r.Amount ?? r.amount ?? 0),
+      driverName: r.DriverName || r.driver_name || '',
+      vehicleType: r.VehicleType || r.vehicle_type || 'Truck / 12-Wheeler',
+      operatorName: r.FWUser || r.operator_name || 'System Operator',
+      agent: r.TraderName || r.agent || '',
+      destination: r.LocationName || r.destination || 'Plant Yard',
+      rate: Number(r.Rate || 0),
+      finalRate: Number(r.FinalRate || r.Rate || 0),
+      totalAmount: Number(r.Amount || 0),
+      evidence: [],
+      printOptions: {
+        printDuplicate: false,
+        printQrCode: true,
+        printImages: canUserPrintImages(user, role),
       }
-      if (['Amount', 'Charges', 'ChessAmount', 'Rate', 'FinalRate', 'MoisRate'].includes(key)) {
-        return `₹ ${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-      }
-      if (key === 'Moisture') {
-        return `${val}%`;
-      }
-      return val.toLocaleString();
-    }
-    return String(val);
-  };
+    };
+  }, [selectedSessionForModal, company, user, role]);
+
+  if (authLoading) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+      </div>
+    );
+  }
+
+  // Security Wall: Deny if not authorized
+  if (!isAdmin) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[70vh] p-6 text-center">
+        <div className="h-16 w-16 rounded-full bg-destructive/10 flex items-center justify-center mb-4">
+          <ShieldAlert className="h-8 w-8 text-destructive" />
+        </div>
+        <h2 className="text-xl font-bold tracking-tight text-foreground">Access Restricted</h2>
+        <p className="text-sm text-muted-foreground mt-2 max-w-md">
+          The <strong>Operational Reports & Plant Analytics Module</strong> is strictly reserved for Admin and Plant Head roles.
+        </p>
+        <p className="text-xs text-muted-foreground mt-1">
+          Current Persona: <span className="font-semibold text-foreground">{role?.name || "Standard Operator"}</span>
+        </p>
+        <Button
+          className="mt-6 gap-2"
+          onClick={() => navigate("/weighbridge")}
+        >
+          Return to Weighbridge
+          <ArrowRight className="h-4 w-4" />
+        </Button>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 flex flex-col font-sans select-none -m-4 sm:-m-6 p-2 sm:p-3">
-      {/* 1. TOP RETRO-INDUSTRIAL RIBBON & DIGITAL SCALE WALLPAPER (Matching Screenshot 1) */}
-      <div className="bg-slate-800 text-white rounded-t-md px-3 py-1.5 flex items-center justify-between border-b border-slate-700 shadow-xs relative overflow-hidden">
-        {/* Navigation Bar matching Screenshot 1 */}
-        <div className="flex items-center gap-1 z-10 text-xs font-semibold">
-          <button 
-            onClick={() => navigate('/settings')}
-            className="px-2.5 py-1 rounded hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
-          >
-            Master
-          </button>
-          <button 
-            onClick={() => navigate('/weighbridge')}
-            className="px-2.5 py-1 rounded hover:bg-slate-700 text-slate-200 hover:text-white transition-colors flex items-center gap-1"
-          >
-            <Scale className="w-3.5 h-3.5 text-teal-400" />
-            <span>Weighment</span>
-          </button>
-          <button 
-            className="px-2.5 py-1 rounded bg-teal-700 text-white font-bold flex items-center gap-1 shadow-xs"
-          >
-            <FileText className="w-3.5 h-3.5 text-white" />
-            <span>Reports</span>
-          </button>
-          <button 
-            onClick={() => navigate('/device-config')}
-            className="px-2.5 py-1 rounded hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
-          >
-            Tools
-          </button>
-          <button 
-            onClick={() => navigate('/company-settings')}
-            className="px-2.5 py-1 rounded hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
-          >
-            Settings
-          </button>
-          <button 
-            onClick={() => navigate('/database-setup')}
-            className="px-2.5 py-1 rounded hover:bg-slate-700 text-slate-200 hover:text-white transition-colors"
-          >
-            Help
-          </button>
-          <button 
-            onClick={() => navigate('/')}
-            className="px-2.5 py-1 rounded hover:bg-red-800 text-red-300 hover:text-white transition-colors"
-          >
-            Exit
-          </button>
+    <div className="p-4 md:p-6 space-y-5 max-w-[1600px] mx-auto">
+      {/* ----------------------------------------------------------- */}
+      {/* TOP HEADER & ACTION RIBBON                                  */}
+      {/* ----------------------------------------------------------- */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
+              <BarChart3 className="h-6 w-6 text-primary" />
+              Reports & Plant Analytics
+            </h1>
+          </div>
+          <div className="flex items-center gap-2 mt-1 flex-wrap">
+            <p className="text-xs text-muted-foreground">
+              Weighment register, vehicle trip frequency tracking, and commercial tonnage ledger
+            </p>
+            <span className="text-[11px] font-mono text-muted-foreground/80 bg-muted/60 px-2 py-0.5 rounded border border-border/40">
+              System Time: {formatReportDateTime(new Date())}
+            </span>
+          </div>
         </div>
 
-        {/* Big Scale Display Indicator in background matching Screenshot 1 "000000" */}
-        <div className="flex items-center gap-3 z-10 font-mono">
-          <div className="text-right">
-            <span className="text-[10px] text-slate-400 uppercase tracking-widest block leading-none">TERMINAL SCALE</span>
-            <span className="text-xl sm:text-2xl font-black text-emerald-400 tracking-wider">000000</span>
-            <span className="text-xs text-slate-400 ml-1">kg</span>
-          </div>
+        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchReportData}
+            disabled={loading}
+            className="text-xs h-8 gap-1.5"
+          >
+            <RotateCcw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+
+          {canExportReports && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportCSV}
+              disabled={records.length === 0}
+              className="text-xs h-8 gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Excel / CSV
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* 2. MAIN REPORTS LAYOUT CONTAINER (Left Fields, Middle Controls, Center Conditions & Dynamic Table, Right Pending Vehicles) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-b-md p-3 shadow-md flex-1 flex flex-col gap-3 overflow-hidden">
-        
-        {/* Main Grid: Left Panel | Ordering Arrows | Center (Conditions + Results Table) | Far-Right Pending Vehicles */}
-        <div className="grid grid-cols-12 gap-3 flex-1 min-h-[580px]">
-          
-          {/* ======================================================== */}
-          {/* PANEL A: LEFT PANEL - AVAILABLE REPORT FIELDS (47 Fields) */}
-          {/* ======================================================== */}
-          <div className="col-span-12 lg:col-span-3 flex flex-col border border-slate-300 dark:border-slate-700 rounded bg-slate-50 dark:bg-slate-900 overflow-hidden shadow-xs">
-            {/* Table Header */}
-            <div className="bg-slate-200 dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 grid grid-cols-12 text-xs font-bold text-slate-700 dark:text-slate-200 py-1.5 px-2 text-center">
-              <span className="col-span-2 border-r border-slate-300 dark:border-slate-700">Sno</span>
-              <span className="col-span-7 border-r border-slate-300 dark:border-slate-700 text-left pl-2">Fields</span>
-              <span className="col-span-3">Select</span>
-            </div>
-
-            {/* Scrollable Fields List (Preserving exact 47 fields order 1..47) */}
-            <div className="flex-1 overflow-y-auto max-h-[480px] divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-950 font-mono text-xs">
-              {fields.map((field) => {
-                const isHighlighted = highlightedFieldKey === field.fieldKey;
-                return (
-                  <div
-                    key={field.fieldKey}
-                    onClick={() => setHighlightedFieldKey(field.fieldKey)}
-                    className={`grid grid-cols-12 items-center py-1 px-2 cursor-pointer transition-colors ${
-                      isHighlighted
-                        ? 'bg-blue-100 dark:bg-blue-950/80 text-blue-900 dark:text-blue-100 font-bold border-l-4 border-blue-600'
-                        : 'hover:bg-slate-100 dark:hover:bg-slate-900 text-slate-800 dark:text-slate-200'
-                    }`}
-                  >
-                    <span className="col-span-2 text-center text-slate-500 font-normal">{field.sNo}</span>
-                    <span className="col-span-7 truncate text-left pl-1 font-sans font-medium" title={field.fieldName}>
-                      {field.fieldName}
-                    </span>
-                    <div className="col-span-3 flex justify-center">
-                      <input
-                        type="checkbox"
-                        checked={field.isSelected}
-                        onChange={() => toggleFieldSelection(field.fieldKey)}
-                        onClick={(e) => e.stopPropagation()}
-                        className="w-4 h-4 text-teal-600 rounded border-slate-300 focus:ring-teal-500 cursor-pointer"
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Bottom Actions for Left Panel matching Screenshot 1 */}
-            <div className="p-2 border-t border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={allSelected}
-                  onChange={toggleSelectAll}
-                  className="w-4 h-4 text-teal-600 rounded border-slate-300 focus:ring-teal-500 cursor-pointer"
-                />
-                <span>Select All</span>
-              </label>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleSaveSelectedFields}
-                disabled={isSavingFields}
-                className="text-xs h-8 border-teal-600 text-teal-700 hover:bg-teal-50 dark:text-teal-400 dark:border-teal-500 font-bold px-2.5"
+      {/* ----------------------------------------------------------- */}
+      {/* FILTER & CRITERIA BAR                                       */}
+      {/* ----------------------------------------------------------- */}
+      <Card className="shadow-sm">
+        <CardContent className="p-4 space-y-3">
+          {/* Preset Buttons */}
+          <div className="flex items-center gap-2 flex-wrap pb-2 border-b">
+            <span className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5 mr-1">
+              <Calendar className="h-3.5 w-3.5" /> Period:
+            </span>
+            {[
+              { id: "today", label: "Today" },
+              { id: "yesterday", label: "Yesterday" },
+              { id: "week", label: "Last 7 Days" },
+              { id: "month", label: "This Month" },
+              { id: "all", label: "All Records" },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyDatePreset(p.id as any)}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${
+                  activeDatePreset === p.id
+                    ? "bg-primary text-primary-foreground shadow-sm"
+                    : "bg-muted/60 text-muted-foreground hover:text-foreground hover:bg-muted"
+                }`}
               >
-                <Save className="w-3.5 h-3.5 mr-1" />
-                <span>{isSavingFields ? 'Saving...' : 'Save Selected Fields'}</span>
-              </Button>
-            </div>
+                {p.label}
+              </button>
+            ))}
+            <span className="ml-auto text-[11px] font-mono text-muted-foreground">
+              Selected: <strong className="text-foreground">{formatToDDMMYYYY(dateFrom)}</strong> to <strong className="text-foreground">{formatToDDMMYYYY(dateTo)}</strong>
+            </span>
           </div>
 
-          {/* ======================================================== */}
-          {/* PANEL B: MIDDLE ORDERING CONTROLS (Up & Down Blue Arrows)  */}
-          {/* ======================================================== */}
-          <div className="hidden lg:flex col-span-1 flex-col items-center justify-center gap-3 py-6">
-            <button
-              onClick={handleMoveUp}
-              title="Move Highlighted Field Up"
-              className="w-10 h-16 rounded bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md transition-transform active:scale-95"
-            >
-              <ArrowUp className="w-6 h-6 stroke-[3]" />
-            </button>
-            <button
-              onClick={handleMoveDown}
-              title="Move Highlighted Field Down"
-              className="w-10 h-16 rounded bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md transition-transform active:scale-95"
-            >
-              <ArrowDown className="w-6 h-6 stroke-[3]" />
-            </button>
-          </div>
-
-          {/* ======================================================== */}
-          {/* PANEL C: CENTER AREA - CONDITIONS & DYNAMIC REPORT TABLE   */}
-          {/* ======================================================== */}
-          <div className="col-span-12 lg:col-span-8 xl:col-span-8 flex flex-col gap-2">
-            
-            {/* 1. CONDITIONS PANEL (Matching Screenshot 1) */}
-            <div className="border border-slate-300 dark:border-slate-700 rounded p-2.5 bg-slate-50/70 dark:bg-slate-900/60 shadow-xs text-xs">
-              <span className="font-bold text-slate-800 dark:text-slate-100 block mb-2 text-xs uppercase tracking-wider">
-                Conditions
+          {/* Detailed Filters Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            {/* From Date */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">From Date (DD-MM-YYYY)</label>
+              <Input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setActiveDatePreset("custom");
+                }}
+                className="h-8 text-xs font-mono"
+              />
+              <span className="text-[10px] text-muted-foreground font-mono block">
+                {formatToDDMMYYYY(dateFrom)}
               </span>
-
-              <div className="grid grid-cols-12 gap-x-2 gap-y-1.5 items-center">
-                {/* Row 1: Date From & To */}
-                <span className="col-span-3 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">Date From</span>
-                <div className="col-span-4 flex items-center">
-                  <Input
-                    type="date"
-                    value={filterParams.dateFrom}
-                    onChange={(e) => setFilterParams({ ...filterParams, dateFrom: e.target.value })}
-                    className="h-7 text-xs bg-white dark:bg-slate-950 border-slate-300"
-                  />
-                </div>
-                <span className="col-span-1 text-slate-600 dark:text-slate-400 font-semibold text-center">To</span>
-                <div className="col-span-4 flex items-center">
-                  <Input
-                    type="date"
-                    value={filterParams.dateTo}
-                    onChange={(e) => setFilterParams({ ...filterParams, dateTo: e.target.value })}
-                    className="h-7 text-xs bg-white dark:bg-slate-950 border-slate-300"
-                  />
-                </div>
-
-                {/* Row 2: Party Name */}
-                <span className="col-span-3 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">Party Name</span>
-                <div className="col-span-9">
-                  <select
-                    value={filterParams.partyName}
-                    onChange={(e) => setFilterParams({ ...filterParams, partyName: e.target.value })}
-                    className="w-full h-7 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs outline-none focus:ring-1 focus:ring-teal-500"
-                  >
-                    <option value="">-- All Parties --</option>
-                    {filterOptions.parties.map((p) => (
-                      <option key={p} value={p}>{p}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Row 3: Product */}
-                <span className="col-span-3 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">Product</span>
-                <div className="col-span-9">
-                  <select
-                    value={filterParams.product}
-                    onChange={(e) => setFilterParams({ ...filterParams, product: e.target.value })}
-                    className="w-full h-7 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs outline-none focus:ring-1 focus:ring-teal-500"
-                  >
-                    <option value="">-- All Products --</option>
-                    {filterOptions.products.map((prod) => (
-                      <option key={prod} value={prod}>{prod}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Row 4: Status */}
-                <span className="col-span-3 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">Status</span>
-                <div className="col-span-9">
-                  <select
-                    value={filterParams.status}
-                    onChange={(e) => setFilterParams({ ...filterParams, status: e.target.value })}
-                    className="w-full h-7 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs outline-none focus:ring-1 focus:ring-teal-500"
-                  >
-                    <option value="">-- All Statuses --</option>
-                    <option value="Inward">Inward</option>
-                    <option value="Outward">Outward</option>
-                  </select>
-                </div>
-
-                {/* Row 5: Trans No From & To */}
-                <span className="col-span-3 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">Trans No</span>
-                <div className="col-span-4">
-                  <Input
-                    type="number"
-                    placeholder="From"
-                    value={filterParams.transNoFrom}
-                    onChange={(e) => setFilterParams({ ...filterParams, transNoFrom: e.target.value })}
-                    className="h-7 text-xs bg-white dark:bg-slate-950 border-slate-300"
-                  />
-                </div>
-                <span className="col-span-1 text-slate-600 dark:text-slate-400 font-semibold text-center">To</span>
-                <div className="col-span-4">
-                  <Input
-                    type="number"
-                    placeholder="To"
-                    value={filterParams.transNoTo}
-                    onChange={(e) => setFilterParams({ ...filterParams, transNoTo: e.target.value })}
-                    className="h-7 text-xs bg-white dark:bg-slate-950 border-slate-300"
-                  />
-                </div>
-
-                {/* Row 6: Vehicle No */}
-                <span className="col-span-3 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">Vehicle No</span>
-                <div className="col-span-9">
-                  <Input
-                    type="text"
-                    placeholder="e.g. MH12AB1234 or AP28"
-                    value={filterParams.vehicleNo}
-                    onChange={(e) => setFilterParams({ ...filterParams, vehicleNo: e.target.value })}
-                    className="h-7 text-xs bg-white dark:bg-slate-950 border-slate-300 uppercase font-mono"
-                  />
-                </div>
-
-                {/* Row 7: FW User & SW User */}
-                <span className="col-span-3 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">FW User</span>
-                <div className="col-span-4">
-                  <select
-                    value={filterParams.fwUser}
-                    onChange={(e) => setFilterParams({ ...filterParams, fwUser: e.target.value })}
-                    className="w-full h-7 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs outline-none"
-                  >
-                    <option value="">All Users</option>
-                    {filterOptions.users.map((u) => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
-                </div>
-                <span className="col-span-2 text-slate-600 dark:text-slate-400 font-semibold text-right pr-1">SW User</span>
-                <div className="col-span-3">
-                  <select
-                    value={filterParams.swUser}
-                    onChange={(e) => setFilterParams({ ...filterParams, swUser: e.target.value })}
-                    className="w-full h-7 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-xs outline-none"
-                  >
-                    <option value="">All Users</option>
-                    {filterOptions.users.map((u) => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
             </div>
 
-            {/* 2. DYNAMIC RESULTS TABLE - DISPLAYS SELECTED FIELDS IN ORDER */}
-            <div className="border border-slate-300 dark:border-slate-700 rounded bg-white dark:bg-slate-900 flex-1 flex flex-col overflow-hidden shadow-xs min-h-[260px]">
-              
-              {/* Table View Mode Switcher Header */}
-              <div className="bg-slate-100 dark:bg-slate-800 px-3 py-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
-                <span className="font-bold text-[11px] text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  {viewMode === 'grid' ? (
-                    <>
-                      <TableIcon className="w-3.5 h-3.5 text-teal-600" />
-                      <span>Transaction Report Grid ({searchResults.length} records matching conditions)</span>
-                    </>
-                  ) : (
-                    <>
-                      <ListOrdered className="w-3.5 h-3.5 text-blue-600" />
-                      <span>Configured Fields Layout ({activeSelectedFields.length} active fields in report & print)</span>
-                    </>
-                  )}
-                </span>
-                
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => setViewMode('grid')}
-                    className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
-                      viewMode === 'grid'
-                        ? 'bg-teal-700 text-white shadow-xs'
-                        : 'bg-white dark:bg-slate-900 border text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    Data Grid
-                  </button>
-                  <button
-                    onClick={() => setViewMode('layout')}
-                    className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
-                      viewMode === 'layout'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'bg-white dark:bg-slate-900 border text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    Fields Layout (Screenshot 1)
-                  </button>
-                </div>
-              </div>
+            {/* To Date */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">To Date (DD-MM-YYYY)</label>
+              <Input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setActiveDatePreset("custom");
+                }}
+                className="h-8 text-xs font-mono"
+              />
+              <span className="text-[10px] text-muted-foreground font-mono block">
+                {formatToDDMMYYYY(dateTo)}
+              </span>
+            </div>
 
-              {/* Table Container with Horizontal & Vertical Scroll */}
-              <div className="flex-1 overflow-auto max-h-[340px]">
-                {viewMode === 'layout' ? (
-                  /* Exact Screenshot 1 Table: Numbered List of Selected Fields */
-                  <table className="w-full text-xs border-collapse">
-                    <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 sticky top-0 z-10 border-b border-slate-300 dark:border-slate-700 font-bold uppercase text-[11px]">
+            {/* Party Select */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Supplier / Party</label>
+              <Select value={selectedParty} onValueChange={setSelectedParty}>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="All Parties" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Parties ({filterOptions.parties.length})</SelectItem>
+                  {filterOptions.parties.filter((p) => typeof p === 'string' && p.trim() !== '').map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Commodity Select */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Commodity</label>
+              <Select value={selectedMaterial} onValueChange={setSelectedMaterial}>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="All Commodities" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Commodities</SelectItem>
+                  {filterOptions.products.filter((prod) => typeof prod === 'string' && prod.trim() !== '').map((prod) => (
+                    <SelectItem key={prod} value={prod}>
+                      {prod}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Status Select */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Status</label>
+              <Select value={selectedStatus} onValueChange={setSelectedStatus}>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="All Statuses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Statuses</SelectItem>
+                  <SelectItem value="completed">Completed (2nd Weight)</SelectItem>
+                  <SelectItem value="pending_2nd_weight">Pending Return (1st Done)</SelectItem>
+                  <SelectItem value="cancelled">Cancelled</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Vehicle Search & Action */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Vehicle Reg No</label>
+              <div className="flex gap-1.5">
+                <Input
+                  type="text"
+                  placeholder="e.g. AP09, TS08"
+                  value={vehicleQuery}
+                  onChange={(e) => setVehicleQuery(e.target.value)}
+                  className="h-8 text-xs font-mono uppercase"
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={handleResetFilters}
+                  className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  title="Reset Filters"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* Quick Vehicle Frequency Filter Pills */}
+          {vehicleTracking.list.filter(v => v.count > 1).length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t text-[11px]">
+              <span className="font-medium text-muted-foreground flex items-center gap-1">
+                <Truck className="h-3 w-3 text-blue-500" /> Frequent Vehicles:
+              </span>
+              {vehicleTracking.list.slice(0, 6).map((v) => (
+                <button
+                  key={v.vehicleNo}
+                  type="button"
+                  onClick={() => {
+                    setVehicleQuery(v.vehicleNo);
+                    setCurrentTab("register");
+                  }}
+                  className={`px-2 py-0.5 rounded-full font-mono text-[10px] transition-all flex items-center gap-1 border ${
+                    vehicleQuery.trim().toUpperCase() === v.vehicleNo.toUpperCase()
+                      ? "bg-primary text-primary-foreground border-primary font-bold shadow-xs"
+                      : "bg-muted/70 hover:bg-muted text-foreground border-border/60"
+                  }`}
+                  title={`${v.vehicleNo} has visited ${v.count} times`}
+                >
+                  <span>{v.vehicleNo}</span>
+                  <span className="px-1 py-0.2 bg-black/10 dark:bg-white/10 rounded-full font-bold">
+                    {v.count}x
+                  </span>
+                </button>
+              ))}
+              {vehicleQuery && (
+                <button
+                  type="button"
+                  onClick={() => setVehicleQuery("")}
+                  className="text-[10px] text-muted-foreground hover:text-foreground underline ml-1 cursor-pointer"
+                >
+                  Clear Vehicle Filter
+                </button>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ----------------------------------------------------------- */}
+      {/* EXECUTIVE KPI SUMMARY CARDS                                 */}
+      {/* ----------------------------------------------------------- */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {/* Card 1: Total Volume */}
+        <Card className="hover:shadow-md transition-shadow">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-emerald-500" />
+                Cumulative Net in Qtl
+              </CardTitle>
+              <Badge variant="outline" className="text-[10px] text-emerald-600 border-emerald-500/30">
+                {summary.totalNetKg.toLocaleString()} kg
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              Total cotton weight processed in period
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold font-mono text-foreground">
+              {summary.totalNetQtl} <span className="text-sm font-normal text-muted-foreground">Qtl</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-1">
+              From {summary.totalTransactions} recorded truck sessions
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Card 2: Financial Billed Revenue */}
+        <Card className="hover:shadow-md transition-shadow">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                <IndianRupee className="h-4 w-4 text-blue-500" />
+                Weighment Charges
+              </CardTitle>
+              <Badge variant="outline" className="text-[10px] text-blue-600 border-blue-500/30">
+                Gross Billed
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              Slip fees and gross receipts logged
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold font-mono text-foreground">
+              ₹{summary.totalCharges.toLocaleString()}
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-1">
+              Avg ₹{summary.totalTransactions > 0 ? Math.round(summary.totalCharges / summary.totalTransactions) : 0} per transaction
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Card 3: Trips & Scale Completion */}
+        <Card className="hover:shadow-md transition-shadow">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                <Scale className="h-4 w-4 text-purple-500" />
+                Trips & Scale Completion
+              </CardTitle>
+              <Badge className="text-[10px] bg-purple-500/10 text-purple-600 border-purple-500/30">
+                {summary.completedCount} Closed
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              Session turnaround status
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold font-mono text-foreground">
+              {summary.totalTransactions} <span className="text-sm font-normal text-muted-foreground">slips</span>
+            </div>
+            <p className="text-[11px] text-amber-600 font-medium mt-1">
+              {summary.pendingCount} vehicles awaiting return 2nd weighment
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Card 4: Vehicle Tracking & Repeat Trips */}
+        <Card className="hover:shadow-md transition-shadow">
+          <CardHeader className="pb-2">
+            <div className="flex items-center justify-between">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                <Truck className="h-4 w-4 text-amber-500" />
+                Vehicle Fleet & Frequency
+              </CardTitle>
+              <Badge variant="outline" className="text-[10px] text-amber-600 border-amber-500/30 font-mono">
+                {vehicleTracking.repeatCount} Repeat
+              </Badge>
+            </div>
+            <CardDescription className="text-xs">
+              Unique vehicles & visit frequency
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold font-mono text-foreground">
+              {vehicleTracking.uniqueCount} <span className="text-sm font-normal text-muted-foreground">trucks</span>
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-1 truncate" title={vehicleTracking.topVehicle}>
+              Top: <span className="font-mono font-semibold text-foreground">{vehicleTracking.topVehicle}</span> ({vehicleTracking.topVehicleTrips} trips)
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* ----------------------------------------------------------- */}
+      {/* INSIGHTFUL TABS                                             */}
+      {/* ----------------------------------------------------------- */}
+      {!canTabRegister && !canTabTrips && !canTabLedger && !canTabCommodities ? (
+        <Card className="border-amber-500/30 bg-amber-500/5">
+          <CardContent className="p-8 text-center text-xs text-muted-foreground">
+            No Report tabs have been enabled for your role by Super Admin.
+          </CardContent>
+        </Card>
+      ) : (
+      <Tabs value={currentTab} onValueChange={setCurrentTab} className="space-y-4">
+        <TabsList className="bg-muted/80 p-1 flex-wrap h-auto gap-1">
+          {canTabRegister && (
+            <TabsTrigger value="register" className="text-xs gap-1.5">
+              <FileText className="h-3.5 w-3.5" />
+              Weighment Register ({records.length})
+            </TabsTrigger>
+          )}
+          {canTabTrips && (
+            <TabsTrigger value="vehicleTrips" className="text-xs gap-1.5">
+              <Truck className="h-3.5 w-3.5" />
+              Vehicle Fleet & Frequency ({vehicleTracking.list.length})
+            </TabsTrigger>
+          )}
+          {canTabLedger && (
+            <TabsTrigger value="partyLedger" className="text-xs gap-1.5">
+              <Users className="h-3.5 w-3.5" />
+              Supplier / Party Ledger ({partyTotals.length})
+            </TabsTrigger>
+          )}
+          {canTabCommodities && (
+            <TabsTrigger value="commodities" className="text-xs gap-1.5">
+              <Layers className="h-3.5 w-3.5" />
+              Commodity Breakdown ({summary.commodityList.length})
+            </TabsTrigger>
+          )}
+        </TabsList>
+
+        {/* ========================================================= */}
+        {/* TAB 1: DETAILED WEIGHMENT REGISTER TABLE                  */}
+        {/* ========================================================= */}
+        <TabsContent value="register">
+          <Card>
+            <CardHeader className="pb-3 flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-base font-semibold">Weighment Register</CardTitle>
+                <CardDescription>
+                  Detailed transaction records with strict DD-MM-YYYY HH:mm:ss timestamps & vehicle visit frequency ({records.length} items)
+                </CardDescription>
+              </div>
+              <span className="text-xs text-muted-foreground font-mono">
+                Showing {records.length} of {records.length}
+              </span>
+            </CardHeader>
+            <CardContent>
+              <div className="rounded-md border overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-muted/60 text-muted-foreground font-medium border-b">
+                    <tr>
+                      <th className="px-3 py-2.5">Slip #</th>
+                      <th className="px-3 py-2.5">Date & Time (DD-MM-YYYY HH:mm:ss)</th>
+                      <th className="px-3 py-2.5">Vehicle Reg No & Frequency</th>
+                      <th className="px-3 py-2.5">Party / Supplier</th>
+                      <th className="px-3 py-2.5">Commodity</th>
+                      <th className="px-3 py-2.5 text-right">Gross (kg)</th>
+                      <th className="px-3 py-2.5 text-right">Tare (kg)</th>
+                      <th className="px-3 py-2.5 text-right font-bold">Net Wt (kg)</th>
+                      <th className="px-3 py-2.5 text-right">Charges</th>
+                      <th className="px-3 py-2.5 text-center">Status</th>
+                      <th className="px-3 py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {records.length === 0 ? (
                       <tr>
-                        <th className="py-2 px-3 w-14 text-center border-r">S.No</th>
-                        <th className="py-2 px-3 text-left border-r">Selected Field Name</th>
-                        <th className="py-2 px-3 text-left border-r">Active Order</th>
-                        <th className="py-2 px-3 text-left">Print & Report Status</th>
+                        <td colSpan={11} className="px-4 py-12 text-center text-muted-foreground">
+                          <Scale className="h-8 w-8 mx-auto mb-2 text-muted-foreground/40" />
+                          <p className="font-medium text-foreground text-sm">No weighment records found</p>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            Try adjusting the date range or clearing the filter options above.
+                          </p>
+                        </td>
+                      </tr>
+                    ) : (
+                      records.map((r, idx) => {
+                        const transNo = r.TransactionNo || r.transaction_no || idx + 1;
+                        const dateFormatted = formatReportDateTime(r.FDate, r.FTime, r.created_at || r.timestamp);
+                        const veh = r.VehicleNo || r.vehicle_no || r.vehicle_reg_no || "N/A";
+                        const slipInfo = vehicleTracking.slipMeta.get(r.session_id || r.TransactionNo || r.transaction_no);
+                        const tripCount = slipInfo?.totalVisits || 1;
+                        const tripSeq = slipInfo?.tripSeq || 1;
+
+                        const party = r.PartyName || r.party_name || "—";
+                        const prod = r.Product || r.material || "Raw Cotton";
+                        const gross = Number(r.FWeight ?? r.gross_weight ?? r.first_weight ?? 0);
+                        const tare = Number(r.SWeight ?? r.tare_weight ?? r.second_weight ?? 0);
+                        const net = Number(r.NettWeight ?? r.net_weight ?? r.nett_weight ?? Math.abs(gross - tare));
+                        const charge = Number(r.Charges ?? r.charges ?? r.Amount ?? r.amount ?? 0);
+                        const st = String(r.Status || r.status || '').toLowerCase();
+                        const isCompleted = st === 'completed' || st === 'inward' || st === 'outward';
+                        const isPending = st === 'pending_2nd_weight' || st === 'pending';
+
+                        return (
+                          <tr key={r.session_id || transNo || idx} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-3 py-2 font-mono font-bold text-primary">
+                              #{transNo}
+                            </td>
+                            <td className="px-3 py-2 text-muted-foreground whitespace-nowrap font-mono text-[11px]">
+                              {dateFormatted}
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="flex flex-col gap-0.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-mono font-bold text-foreground text-xs">{veh}</span>
+                                  {tripCount > 1 ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setVehicleQuery(veh);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/30 hover:bg-blue-500/25 transition-colors cursor-pointer"
+                                      title={`Vehicle ${veh} has come ${tripCount} times. Click to view all visits.`}
+                                    >
+                                      <Truck className="h-2.5 w-2.5" />
+                                      {tripCount} Visits
+                                    </button>
+                                  ) : (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-muted text-muted-foreground border border-border/40">
+                                      1st Visit
+                                    </span>
+                                  )}
+                                </div>
+                                {tripCount > 1 && (
+                                  <span className="text-[10px] text-muted-foreground font-mono">
+                                    Trip #{tripSeq} of {tripCount}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2 text-foreground font-medium truncate max-w-[140px]" title={party}>
+                              {party}
+                            </td>
+                            <td className="px-3 py-2 text-muted-foreground truncate max-w-[130px]" title={prod}>
+                              {prod}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono">
+                              {gross.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono">
+                              {tare.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono font-bold text-foreground">
+                              {net.toLocaleString()} kg
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono">
+                              ₹{charge.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2 text-center">
+                              <Badge
+                                variant="outline"
+                                className={`text-[10px] py-0 ${
+                                  isCompleted
+                                    ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/30"
+                                    : isPending
+                                    ? "bg-amber-500/10 text-amber-600 border-amber-500/30"
+                                    : "bg-muted text-muted-foreground"
+                                }`}
+                              >
+                                {isCompleted ? "Completed" : isPending ? "1st Done" : (r.Status || r.status || "Active")}
+                              </Badge>
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              {canViewSlipButton && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-xs text-primary hover:bg-primary/10 gap-1"
+                                  onClick={() => setSelectedSessionForModal(r)}
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  View Slip
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* ========================================================= */}
+        {/* TAB 2: VEHICLE FLEET & TRIP FREQUENCY REGISTER            */}
+        {/* ========================================================= */}
+        <TabsContent value="vehicleTrips">
+          <Card>
+            <CardHeader className="pb-3 flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <Truck className="h-5 w-5 text-primary" />
+                  Vehicle Fleet & Trip Frequency Register
+                </CardTitle>
+                <CardDescription>
+                  Tracking frequency (how many times each vehicle has visited), cumulative net tonnage, and arrival timestamps ({vehicleTracking.list.length} unique vehicles)
+                </CardDescription>
+              </div>
+              <Badge variant="outline" className="font-mono text-xs text-primary border-primary/30">
+                {vehicleTracking.repeatCount} Repeat Visitors
+              </Badge>
+            </CardHeader>
+            <CardContent>
+              <div className="rounded-md border overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-muted/60 text-muted-foreground font-medium border-b">
+                    <tr>
+                      <th className="px-3 py-2.5">Vehicle Reg No</th>
+                      <th className="px-3 py-2.5 text-center">Frequency (Times Visited)</th>
+                      <th className="px-3 py-2.5 text-right">Total Net (MT)</th>
+                      <th className="px-3 py-2.5 text-right">Total Net (kg)</th>
+                      <th className="px-3 py-2.5 text-right">Avg Payload / Trip</th>
+                      <th className="px-3 py-2.5">First Visit (DD-MM-YYYY HH:mm:ss)</th>
+                      <th className="px-3 py-2.5">Latest Visit (DD-MM-YYYY HH:mm:ss)</th>
+                      <th className="px-3 py-2.5">Associated Suppliers</th>
+                      <th className="px-3 py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {vehicleTracking.list.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-8 text-center text-muted-foreground">
+                          <Truck className="h-8 w-8 mx-auto mb-2 text-muted-foreground/40" />
+                          No vehicle visit records available for selected criteria.
+                        </td>
+                      </tr>
+                    ) : (
+                      vehicleTracking.list.map((v, idx) => (
+                        <tr key={idx} className="hover:bg-muted/30 transition-colors">
+                          <td className="px-3 py-2.5 font-mono font-bold text-foreground">
+                            {v.vehicleNo}
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            <Badge
+                              variant="outline"
+                              className={`font-mono text-xs font-semibold px-2 py-0.5 ${
+                                v.count >= 5
+                                  ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/40"
+                                  : v.count >= 2
+                                  ? "bg-blue-500/10 text-blue-600 border-blue-500/40"
+                                  : "bg-muted text-muted-foreground"
+                              }`}
+                            >
+                              {v.count} {v.count === 1 ? "Trip" : "Trips"}
+                            </Badge>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-foreground">
+                            {v.netMT} MT
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-muted-foreground">
+                            {v.netKg.toLocaleString()} kg
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-muted-foreground">
+                            {v.avgPayloadKg.toLocaleString()} kg
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-muted-foreground whitespace-nowrap text-[11px]">
+                            {formatReportDateTime(v.firstVisitTime)}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-muted-foreground whitespace-nowrap text-[11px]">
+                            {formatReportDateTime(v.lastVisitTime)}
+                          </td>
+                          <td className="px-3 py-2.5 text-foreground truncate max-w-[180px]" title={v.partiesList.join(', ')}>
+                            {v.partiesList.length > 0 ? v.partiesList.join(', ') : '—'}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs text-primary hover:bg-primary/10 gap-1"
+                              onClick={() => {
+                                setVehicleQuery(v.vehicleNo);
+                                setCurrentTab("register");
+                              }}
+                            >
+                              <Filter className="h-3 w-3" />
+                              View Slips
+                            </Button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* ========================================================= */}
+        {/* TAB 3: SUPPLIER / PARTY LEDGER                            */}
+        {/* ========================================================= */}
+        <TabsContent value="partyLedger">
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base font-semibold">Supplier & Party Volume Ledger</CardTitle>
+              <CardDescription>
+                Aggregated weighment statistics grouped per vendor / party ({partyTotals.length} active suppliers)
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="rounded-md border overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-muted/60 text-muted-foreground font-medium border-b">
+                    <tr>
+                      <th className="px-3 py-2.5">Supplier / Party Name</th>
+                      <th className="px-3 py-2.5 text-center">Total Trips</th>
+                      <th className="px-3 py-2.5 text-right">Total Net (MT)</th>
+                      <th className="px-3 py-2.5 text-right">Total Net (kg)</th>
+                      <th className="px-3 py-2.5 text-right">Total Fees (₹)</th>
+                      <th className="px-3 py-2.5 text-right">Avg Load / Trip</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {partyTotals.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
+                          No supplier volume totals available for selected criteria.
+                        </td>
+                      </tr>
+                    ) : (
+                      partyTotals.map((pt, idx) => {
+                        const netKg = Number(pt.totalNetWeight || pt.net_weight || 0);
+                        const trips = Number(pt.totalTrips || pt.trips || 1);
+                        const fees = Number(pt.totalCharges || pt.charges || 0);
+                        const avgLoad = trips > 0 ? Math.round(netKg / trips) : 0;
+                        return (
+                          <tr key={idx} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-3 py-2.5 font-semibold text-foreground">
+                              {pt.partyName || pt.party_name || "Unspecified Party"}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-mono font-medium">
+                              <Badge variant="outline" className="font-mono text-xs">
+                                {trips} trips
+                              </Badge>
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-foreground">
+                              {(netKg / 1000).toFixed(2)} MT
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-muted-foreground">
+                              {netKg.toLocaleString()} kg
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-emerald-600 font-semibold">
+                              ₹{fees.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-muted-foreground">
+                              {avgLoad.toLocaleString()} kg
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* ========================================================= */}
+        {/* TAB 4: COMMODITY & COTTON MIX BREAKDOWN                   */}
+        {/* ========================================================= */}
+        <TabsContent value="commodities">
+          <div className="grid gap-4 md:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold">Commodity Tonnage Share</CardTitle>
+                <CardDescription>
+                  Percentage distribution of commodities weighed in period
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {summary.commodityList.length === 0 ? (
+                  <p className="text-xs text-muted-foreground text-center py-6">No commodities logged in period</p>
+                ) : (
+                  summary.commodityList.map((item, idx) => (
+                    <div key={idx} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-foreground">{item.material}</span>
+                        <span className="font-mono text-muted-foreground">
+                          {item.netMT} MT ({item.percentage}%)
+                        </span>
+                      </div>
+                      <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-primary rounded-full transition-all duration-500"
+                          style={{ width: `${item.percentage}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                        <span>{item.count} truck loads</span>
+                        <span>{(item.netMT * 1000).toLocaleString()} kg net</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold">Commodity Breakdown Summary</CardTitle>
+                <CardDescription>
+                  Raw Cotton, Bales, and Cotton Seed totals
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="rounded-md border overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-muted/60 text-muted-foreground font-medium border-b">
+                      <tr>
+                        <th className="px-3 py-2">Commodity</th>
+                        <th className="px-3 py-2 text-center">Loads</th>
+                        <th className="px-3 py-2 text-right">Net MT</th>
+                        <th className="px-3 py-2 text-right">Share</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono text-xs">
-                      {activeSelectedFields.map((field, idx) => (
-                        <tr key={field.fieldKey} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                          <td className="py-1.5 px-3 text-center font-bold text-slate-700 dark:text-slate-300 border-r">{idx + 1}</td>
-                          <td className="py-1.5 px-3 font-sans font-bold text-slate-900 dark:text-slate-100 border-r">{field.fieldName}</td>
-                          <td className="py-1.5 px-3 text-slate-500 border-r">Column #{field.displayOrder}</td>
-                          <td className="py-1.5 px-3 text-teal-700 dark:text-teal-400 font-semibold font-sans">Active in Report & F5 Print</td>
+                    <tbody className="divide-y divide-border">
+                      {summary.commodityList.map((c, i) => (
+                        <tr key={i} className="hover:bg-muted/30">
+                          <td className="px-3 py-2 font-medium text-foreground">{c.material}</td>
+                          <td className="px-3 py-2 text-center font-mono">{c.count}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold text-foreground">{c.netMT} MT</td>
+                          <td className="px-3 py-2 text-right font-mono text-primary">{c.percentage}%</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                ) : (
-                  /* Live Data Grid */
-                  <table className="w-full text-xs border-collapse">
-                    <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 sticky top-0 z-10 border-b border-slate-300 dark:border-slate-700 font-bold uppercase text-[11px]">
-                      <tr>
-                        <th className="py-2 px-2.5 text-center border-r border-slate-300 dark:border-slate-700 w-12">#</th>
-                        {activeSelectedFields.map((field) => (
-                          <th
-                            key={field.fieldKey}
-                            className="py-2 px-3 text-left border-r border-slate-300 dark:border-slate-700 whitespace-nowrap"
-                          >
-                            {field.fieldName}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono text-xs">
-                      {searchResults.length > 0 ? (
-                        searchResults.map((row, idx) => (
-                          <tr
-                            key={row.TransactionNo || idx}
-                            className="hover:bg-teal-50/50 dark:hover:bg-slate-800/60 transition-colors"
-                          >
-                            <td className="py-1.5 px-2 text-center text-slate-500 border-r border-slate-200 dark:border-slate-800">
-                              {idx + 1}
-                            </td>
-                            {activeSelectedFields.map((field) => {
-                              const val = row[field.fieldKey];
-                              const isNumeric = typeof val === 'number';
-                              return (
-                                <td
-                                  key={field.fieldKey}
-                                  className={`py-1.5 px-3 border-r border-slate-200 dark:border-slate-800 whitespace-nowrap ${
-                                    isNumeric ? 'text-right font-bold' : 'text-left'
-                                  }`}
-                                >
-                                  {formatCellValue(field.fieldKey, val)}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))
-                      ) : (
-                        <tr>
-                          <td
-                            colSpan={activeSelectedFields.length + 1}
-                            className="py-12 text-center text-slate-400 font-sans"
-                          >
-                            {isSearching ? (
-                              <span>Loading matching weighment transactions...</span>
-                            ) : (
-                              <span>No transactions match the selected conditions. Click "Search" to refresh.</span>
-                            )}
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-
-            {/* 3. BOTTOM CONTROLS & ACTION BUTTONS matching Screenshot 1 */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
-              {/* First Date Wise Checkbox */}
-              <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={filterParams.firstDateWise}
-                  onChange={(e) => setFilterParams({ ...filterParams, firstDateWise: e.target.checked })}
-                  className="w-4 h-4 text-teal-600 rounded border-slate-300 focus:ring-teal-500 cursor-pointer"
-                />
-                <span className="text-teal-900 dark:text-teal-400">First Date Wise</span>
-              </label>
-
-              {/* Action Buttons: Search, Party Total, Close */}
-              <div className="flex items-center gap-2">
-                <Button
-                  onClick={executeSearch}
-                  disabled={isSearching}
-                  className="bg-teal-700 hover:bg-teal-800 text-white font-bold px-5 h-8 text-xs shadow"
-                >
-                  <Search className="w-3.5 h-3.5 mr-1.5" />
-                  <span>{isSearching ? 'Searching...' : 'Search'}</span>
-                </Button>
-
-                <Button
-                  variant="outline"
-                  onClick={handleOpenPartyTotal}
-                  className="border-slate-400 dark:border-slate-600 text-slate-700 dark:text-slate-200 font-bold px-4 h-8 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <Users className="w-3.5 h-3.5 mr-1.5 text-teal-600" />
-                  <span>Party Total</span>
-                </Button>
-
-                <Button
-                  variant="outline"
-                  onClick={handleExportCSV}
-                  className="border-emerald-500 text-emerald-700 dark:text-emerald-400 font-bold px-4 h-8 text-xs hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                  title="Export searched weighment records to CSV file"
-                >
-                  <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-600" />
-                  <span>Export CSV</span>
-                </Button>
-
-                <Button
-                  variant="outline"
-                  onClick={() => navigate('/weighbridge')}
-                  className="border-red-300 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 font-bold px-4 h-8 text-xs"
-                >
-                  <X className="w-3.5 h-3.5 mr-1" />
-                  <span>Close</span>
-                </Button>
-              </div>
-            </div>
+                </div>
+              </CardContent>
+            </Card>
           </div>
+        </TabsContent>
+      </Tabs>
+      )}
 
-        </div>
-
-      </div>
-
-      {/* ======================================================== */}
-      {/* 3. PARTY TOTALS MODAL / DIALOG                            */}
-      {/* ======================================================== */}
-      <Dialog open={isPartyTotalOpen} onOpenChange={setIsPartyTotalOpen}>
-        <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-base text-teal-800 dark:text-teal-400">
-              <Users className="w-5 h-5 text-teal-600" />
-              <span>Weighment Party Totals Summary</span>
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Aggregated statistics grouped by party for transactions matching selected date & criteria.
-            </DialogDescription>
-          </DialogHeader>
-
-          {isLoadingPartyTotals ? (
-            <div className="py-12 text-center text-slate-500">
-              <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-teal-600" />
-              <span>Calculating party totals from database...</span>
-            </div>
-          ) : partyTotalsData ? (
-            <div className="space-y-4">
-              {/* Grand Total Highlights */}
-              <div className="grid grid-cols-4 gap-3 bg-slate-100 dark:bg-slate-800 p-3 rounded-lg text-center font-mono">
-                <div>
-                  <span className="text-[10px] text-slate-500 block uppercase font-sans font-bold">Total Trips</span>
-                  <span className="text-base font-black text-slate-800 dark:text-slate-100">
-                    {partyTotalsData.grandTotals.totalTransactions}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-500 block uppercase font-sans font-bold">Total Net Weight</span>
-                  <span className="text-base font-black text-teal-700 dark:text-teal-400">
-                    {partyTotalsData.grandTotals.totalNetWeight.toLocaleString()} kg
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-500 block uppercase font-sans font-bold">Total Final Weight</span>
-                  <span className="text-base font-black text-blue-700 dark:text-blue-400">
-                    {partyTotalsData.grandTotals.totalFinalWeight.toLocaleString()} kg
-                  </span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-500 block uppercase font-sans font-bold">Total Revenue</span>
-                  <span className="text-base font-black text-amber-600 dark:text-amber-400">
-                    ₹ {partyTotalsData.grandTotals.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </span>
-                </div>
-              </div>
-
-              {/* Grouped Table */}
-              <div className="border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold uppercase text-[11px]">
-                    <tr>
-                      <th className="py-2 px-3 text-left">Party Name</th>
-                      <th className="py-2 px-2 text-center">Trips</th>
-                      <th className="py-2 px-3 text-right">Net Weight</th>
-                      <th className="py-2 px-3 text-right">Final Weight</th>
-                      <th className="py-2 px-3 text-right">Deductions</th>
-                      <th className="py-2 px-3 text-right">Total Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono text-xs">
-                    {partyTotalsData.partyTotals.map((pt, i) => (
-                      <tr key={pt.partyName || i} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                        <td className="py-2 px-3 font-sans font-bold text-slate-900 dark:text-slate-100">
-                          {pt.partyName}
-                        </td>
-                        <td className="py-2 px-2 text-center">{pt.totalTransactions}</td>
-                        <td className="py-2 px-3 text-right font-semibold text-teal-700 dark:text-teal-400">
-                          {pt.totalNetWeight.toLocaleString()} kg
-                        </td>
-                        <td className="py-2 px-3 text-right font-semibold text-blue-700 dark:text-blue-400">
-                          {pt.totalFinalWeight.toLocaleString()} kg
-                        </td>
-                        <td className="py-2 px-3 text-right text-slate-600 dark:text-slate-400">
-                          {pt.totalDeduction.toLocaleString()} kg
-                        </td>
-                        <td className="py-2 px-3 text-right font-bold text-slate-900 dark:text-slate-100">
-                          ₹ {pt.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : null}
-
-          <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
-            <Button
-              variant="outline"
-              onClick={handleExportPartyTotalsCSV}
-              className="border-emerald-500 text-emerald-700 dark:text-emerald-400 text-xs h-8 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-            >
-              <Download className="w-3.5 h-3.5 mr-1.5 text-emerald-600" />
-              <span>Export Party Totals CSV</span>
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => setIsPartyTotalOpen(false)}
-              className="text-xs h-8"
-            >
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
+      {/* Slip Print / View Modal */}
+      {selectedSlip && (
+        <IndustrialWeighSlipModal
+          isOpen={Boolean(selectedSlip)}
+          onClose={() => setSelectedSessionForModal(null)}
+          slip={selectedSlip}
+        />
+      )}
     </div>
   );
 }

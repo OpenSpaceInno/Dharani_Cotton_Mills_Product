@@ -33,5 +33,15 @@ export interface CameraFeed {
   name: string;
   location: string;
   status: 'online' | 'offline' | 'error';
+  ipAddress?: string;
+  ip_address?: string;
   streamUrl?: string;
+  stream_url?: string;
+  rtsp_url?: string;
+  direct_url?: string;
+  hls_proxy_url?: string;
+  model?: string;
+  port?: number;
+  username?: string;
+  password?: string;
 }

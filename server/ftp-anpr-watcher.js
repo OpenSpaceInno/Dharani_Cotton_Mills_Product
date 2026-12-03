@@ -1,14 +1,27 @@
 import * as ftp from 'basic-ftp';
+import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { pool } from './db.js';
+import anprProcessor from './anpr-processor.js';
+import { decryptSecret } from './security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const tempDir = path.join(__dirname, 'temp_sync');
+dotenv.config({ path: path.join(__dirname, '.env') });
+dotenv.config();
+const tempDir = process.env.USER_DATA_DIR
+  ? path.join(process.env.USER_DATA_DIR, 'temp_sync')
+  : path.join(__dirname, 'temp_sync');
+const snapshotsDir = process.env.USER_DATA_DIR
+  ? path.join(process.env.USER_DATA_DIR, 'snapshots')
+  : path.resolve(__dirname, '..', 'public', 'snapshots');
 if (!fs.existsSync(tempDir)) {
   fs.mkdirSync(tempDir, { recursive: true });
+}
+if (!fs.existsSync(snapshotsDir)) {
+  fs.mkdirSync(snapshotsDir, { recursive: true });
 }
 
 class FtpAnprWatcher {
@@ -18,24 +31,25 @@ class FtpAnprWatcher {
       host: process.env.FTP_HOST || 'ftp.activitsol.com',
       port: parseInt(process.env.FTP_PORT || '2121', 10),
       user: process.env.FTP_USER || 'demo',
-      password: process.env.FTP_PASSWORD || 'Password@123',
+      password: decryptSecret(process.env.FTP_PASSWORD || ''),
       secure: false,
       remoteDir: process.env.FTP_DIR || '/Dharani',
     };
 
-    // Camera user (where physical camera 192.168.0.101 uploads)
+    // Camera user (where physical camera 192.168.10.201 uploads)
     this.cameraConfig = {
       host: process.env.FTP_CAMERA_HOST || 'ftp.activitsol.com',
       port: parseInt(process.env.FTP_CAMERA_PORT || '2121', 10),
-      user: process.env.FTP_CAMERA_USER || 'sarath',
-      password: process.env.FTP_CAMERA_PASSWORD || 'Password@123',
+      user: process.env.FTP_CAMERA_USER || 'dharani1',
+      password: decryptSecret(process.env.FTP_CAMERA_PASSWORD || process.env.FTP_PASSWORD || ''),
       secure: false,
-      remoteDirs: ['/', '/Plant 01 - Shamshabad Central/Entry Gate'],
+      remoteDirs: ['/'],
     };
 
-    this.pollIntervalMs = 3000;
+    this.pollIntervalMs = 5000;
     this.processedFiles = new Set();
     this.latestDetection = null;
+    this.latestScaleDetection = null;
     this.isPolling = false;
     this.pollTimer = null;
     this.listeners = [];
@@ -106,18 +120,19 @@ class FtpAnprWatcher {
   /**
    * Parse plate details from filename
    */
-  parseFileName(fileName) {
+  parseFileName(fileName, modifiedAt = null) {
     if (!fileName || !/\.(jpg|jpeg|png)$/i.test(fileName)) return null;
 
     let plate = null;
-    let timestamp = null;
+    let parsedLocalDate = null;
+    let parsedEpochMs = null;
 
     // Pattern 1: Dahua/Uniview camera format: Unkown_TN15MF2815(CH1_2026_11_19_141444).jpg
-    const camMatch = fileName.match(/^(?:Unkown|[A-Za-z0-9]+)_([A-Z0-9]{4,15})\(CH(\d+)_(\d{4})_(\d{2})_(\d{2})_(\d{2})(\d{2})(\d{2})\)\.jpg$/i);
+    const camMatch = fileName.match(/^(?:Unkown|[A-Za-z0-9]+)_([A-Z0-9]{4,15})\(CH(\d+)_(\d{4})_(\d{2})_(\d{2})_(\d{2})(\d{2})(\d{2})\)\.(?:jpg|jpeg|png)$/i);
     if (camMatch) {
       plate = camMatch[1].toUpperCase();
-      const [, , ch, year, month, day, hour, min, sec] = camMatch;
-      timestamp = `${year}-${month}-${day} ${hour}:${min}:${sec}`;
+      const [, , , year, month, day, hour, min, sec] = camMatch;
+      parsedLocalDate = new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(min), Number(sec));
     }
 
     // Pattern 2: Explicit prefix: VEHICLE_TN15MF2815_...
@@ -157,26 +172,83 @@ class FtpAnprWatcher {
     const cleanPlate = plate.replace(/[^A-Z0-9]/gi, '').toUpperCase();
     const blacklist = ['CAMERA', 'CAM1', 'CAM2', 'FRONT', 'SNAPSHOT', 'DECK', 'CHUTE', 'WEIGHBRIDGE',
                        'KA05AB1234', 'MH02CD5678', 'DL01EF9012', 'TN09GH3456', 'GJ06IJ7890'];
-    if (blacklist.includes(cleanPlate) || cleanPlate.length < 4 || cleanPlate.length > 15) {
+    if (blacklist.includes(cleanPlate) || cleanPlate.length < 5 || cleanPlate.length > 15 || !/\d/.test(cleanPlate)) {
       return null;
     }
 
-    if (!timestamp) {
-      const dateMatch = fileName.match(/(\d{4})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
-      if (dateMatch) {
-        timestamp = `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]} ${dateMatch[4]}:${dateMatch[5]}:${dateMatch[6]}`;
-      } else {
-        const now = new Date();
-        timestamp = now.toISOString().replace('T', ' ').substring(0, 19);
+    // Extract 13-digit epoch ms embedded by weighbridge snapshot uploader (e.g. ..._1796126758034_1.jpg)
+    const epochMatch = fileName.match(/(?:^|[_-])(\d{13})(?:[_.-]|$)/);
+    if (epochMatch) {
+      const ms = Number(epochMatch[1]);
+      if (Number.isFinite(ms) && ms > 1500000000000) {
+        parsedEpochMs = ms;
       }
     }
+
+    if (!parsedLocalDate && !parsedEpochMs) {
+      const dateMatch = fileName.match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
+      if (dateMatch) {
+        parsedLocalDate = new Date(
+          Number(dateMatch[1]),
+          Number(dateMatch[2]) - 1,
+          Number(dateMatch[3]),
+          Number(dateMatch[4]),
+          Number(dateMatch[5]),
+          Number(dateMatch[6])
+        );
+      }
+    }
+
+    let modTimeMs = null;
+    if (modifiedAt) {
+      const modDate = modifiedAt instanceof Date ? modifiedAt : new Date(modifiedAt);
+      if (!Number.isNaN(modDate.getTime()) && modDate.getTime() > 1500000000000) {
+        modTimeMs = modDate.getTime();
+      }
+    }
+
+    const parsedLocalMs = parsedLocalDate && !Number.isNaN(parsedLocalDate.getTime()) ? parsedLocalDate.getTime() : null;
+    const sortTime = parsedEpochMs || parsedLocalMs || modTimeMs || Date.now();
+
+    const displayDate = new Date(sortTime);
+    const pad = (n) => String(n).padStart(2, '0');
+    const timestamp = `${displayDate.getFullYear()}-${pad(displayDate.getMonth() + 1)}-${pad(displayDate.getDate())} ${pad(displayDate.getHours())}:${pad(displayDate.getMinutes())}:${pad(displayDate.getSeconds())}`;
+
+    const isPlatform1File = /(?:192\.168\.10\.202|192\.168\.0\.102|cam[-_ ]?scale[-_ ]?1|platform[-_ ]?1|scale[-_ ]?1|\(CH2_)/i.test(fileName);
+    const cameraId = isPlatform1File ? 'cam_scale_1' : 'cam_gate_1';
 
     return {
       fileName,
       plate: cleanPlate,
+      cameraId,
       timestamp,
-      isoDate: new Date().toISOString()
+      sortTime,
+      isoDate: displayDate.toISOString()
     };
+  }
+
+  /**
+   * Parse and sort FTP file entries newest-first using chronological sortTime
+   */
+  extractDetectedFiles(fileList, remoteDir = null, source = null) {
+    const detectedFiles = [];
+    for (const item of fileList) {
+      if (!item.isDirectory) {
+        const parsed = this.parseFileName(item.name, item.modifiedAt || item.rawModifiedAt);
+        if (parsed) {
+          detectedFiles.push({
+            ...parsed,
+            ...(remoteDir !== null ? { remotePath: remoteDir === '/' ? item.name : `${remoteDir}/${item.name}` } : {}),
+            ...(source ? { source } : {}),
+            size: item.size,
+            rawModifiedAt: item.rawModifiedAt,
+          });
+        }
+      }
+    }
+
+    detectedFiles.sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0) || b.timestamp.localeCompare(a.timestamp));
+    return detectedFiles;
   }
 
   /**
@@ -282,59 +354,116 @@ class FtpAnprWatcher {
         }
 
         const detectedFiles = [];
-        const overviewFiles = new Map();
-
+        // Track overview images e.g. 192.168.10.201_01_20261201175421533_LICENSE_PLATE_DETECTION.jpg
+        const overviewList = [];
         for (const item of fileList) {
           if (item.isDirectory) continue;
 
-          // Track overview images e.g. 192.168.0.101_01_20261119141443471_LICENSE_PLATE_DETECTION.jpg
           if (item.name.includes('_LICENSE_PLATE_DETECTION')) {
-            const timeKey = item.name.substring(0, 29); // Prefix up to sec
-            overviewFiles.set(timeKey, item.name);
+            overviewList.push({
+              name: item.name,
+              remotePath: remoteDir === '/' ? item.name : `${remoteDir}/${item.name}`,
+              sortTime: item.modifiedAt ? new Date(item.modifiedAt).getTime() : 0,
+            });
           }
 
-          const parsed = this.parseFileName(item.name);
+          const parsed = this.parseFileName(item.name, item.modifiedAt || item.rawModifiedAt);
           if (parsed) {
             detectedFiles.push({
               ...parsed,
               remotePath: remoteDir === '/' ? item.name : `${remoteDir}/${item.name}`,
+              source: parsed.cameraId === 'cam_scale_1'
+                ? 'Weighbridge Scale Overhead Cam'
+                : 'Entry Gate Camera',
               size: item.size,
               rawModifiedAt: item.rawModifiedAt,
             });
           }
         }
 
-        // Sort newest first
-        detectedFiles.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+        // Helper: find matching full overview image captured within ±10s of a plate crop (prefer matching camera IP when available)
+        const findMatchingOverview = (plateFile) => {
+          const plateIpMatch = plateFile.fileName?.match(/^(\d+\.\d+\.\d+\.\d+)_/);
+          const expectedPrefix = plateIpMatch ? plateIpMatch[1] : (plateFile.cameraId === 'cam_scale_1' ? '192.168.10.202' : '192.168.10.201');
+          let best = null;
+          let bestDiff = 10000;
+          for (const ov of overviewList) {
+            const diff = Math.abs((ov.sortTime || 0) - (plateFile.sortTime || 0));
+            const sameCam = ov.name.startsWith(expectedPrefix);
+            const score = sameCam ? diff : diff + 5000;
+            if (diff <= 10000 && (!best || score < bestDiff)) {
+              bestDiff = score;
+              best = ov;
+            }
+          }
+          return best;
+        };
+
+        // Helper: cache FTP image locally in public/snapshots for UI preview without breaking if absent
+        const cacheSnapshotLocally = async (ftpFile) => {
+          if (!ftpFile?.fileName || !ftpFile?.remotePath) return '';
+          const localSnap = path.join(snapshotsDir, ftpFile.fileName);
+          try {
+            if (!fs.existsSync(localSnap)) {
+              await client.downloadTo(localSnap, ftpFile.remotePath);
+            }
+            return `/snapshots/${ftpFile.fileName}`;
+          } catch (dlErr) {
+            console.warn(`[FTP ANPR] Local snapshot cache warning (${ftpFile.fileName}):`, dlErr.message);
+            return '';
+          }
+        };
+
+        // Sort newest first chronologically
+        detectedFiles.sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0) || b.timestamp.localeCompare(a.timestamp));
 
         if (isBaseline) {
+          if (detectedFiles.length > 0) {
+            const newest = detectedFiles[0];
+            if (!this.latestDetection || (newest.sortTime || 0) > (this.latestDetection.sortTime || 0)) {
+              const matchedOv = findMatchingOverview(newest);
+              const snapTarget = matchedOv
+                ? { fileName: matchedOv.name, remotePath: matchedOv.remotePath }
+                : newest;
+              const localUrl = await cacheSnapshotLocally(snapTarget);
+              if (localUrl) newest.imageUrl = localUrl;
+              console.log(`📸 [FTP ANPR] Baseline initialized from Camera FTP (${this.cameraConfig.user}) with plate: ${newest.plate} (${newest.fileName})`);
+              await this.recordDetectionToDb(newest);
+            }
+          }
           for (const f of detectedFiles) {
             this.processedFiles.add(f.fileName);
+          }
+          for (const ov of overviewList) {
+            this.processedFiles.add(ov.name);
           }
           continue;
         }
 
-        // Find newly uploaded files
+        // Find newly uploaded files and process oldest-to-newest so latestDetection ends on newest
         const newFiles = detectedFiles.filter(f => !this.processedFiles.has(f.fileName));
 
-        for (const newFile of newFiles) {
+        for (const newFile of [...newFiles].reverse()) {
           this.processedFiles.add(newFile.fileName);
-          console.log(`📸 [FTP ANPR] NEW VEHICLE CAPTURED BY CAMERA: ${newFile.plate} (File: ${newFile.fileName})`);
+          console.log(`📸 [FTP ANPR] NEW VEHICLE CAPTURED BY CAMERA (${this.cameraConfig.user}): ${newFile.plate} (File: ${newFile.fileName})`);
 
-          // 1. Immediately mirror/copy image into demo's /Dharani folder so user sees it in FTP portal!
+          const matchedOv = findMatchingOverview(newFile);
+          const snapTarget = matchedOv
+            ? { fileName: matchedOv.name, remotePath: matchedOv.remotePath }
+            : newFile;
+          const localUrl = await cacheSnapshotLocally(snapTarget);
+          if (localUrl) newFile.imageUrl = localUrl;
+
+          // 1. Immediately mirror/copy image into demo's /Dharani folder so user sees it in FTP portal
           await this.mirrorToDharani(newFile.remotePath, newFile.fileName);
 
           // 2. Also mirror matching overview detection image if available
-          for (const [key, ovName] of overviewFiles.entries()) {
-            if (!this.processedFiles.has(ovName)) {
-              this.processedFiles.add(ovName);
-              const ovRemotePath = remoteDir === '/' ? ovName : `${remoteDir}/${ovName}`;
-              await this.mirrorToDharani(ovRemotePath, ovName);
-              break;
-            }
+          if (matchedOv && !this.processedFiles.has(matchedOv.name)) {
+            this.processedFiles.add(matchedOv.name);
+            await this.mirrorToDharani(matchedOv.remotePath, matchedOv.name);
           }
 
-          // 3. Save into MySQL anpr_events & set latestDetection for Weighbridge auto-population
+          // 3. Save into MySQL anpr_events & set latestDetection for Gate Monitor / Weighbridge
           await this.recordDetectionToDb(newFile);
         }
       }
@@ -369,23 +498,16 @@ class FtpAnprWatcher {
       const fileList = await client.list();
       this.totalFilesSeen = fileList.length;
 
-      const detectedFiles = [];
-      for (const item of fileList) {
-        if (!item.isDirectory) {
-          const parsed = this.parseFileName(item.name);
-          if (parsed) {
-            detectedFiles.push({
-              ...parsed,
-              size: item.size,
-              rawModifiedAt: item.rawModifiedAt,
-            });
-          }
-        }
-      }
-
-      detectedFiles.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      const detectedFiles = this.extractDetectedFiles(fileList, null, 'Weighbridge / Gate FTP (/Dharani)');
 
       if (isBaseline) {
+        if (detectedFiles.length > 0) {
+          const newest = detectedFiles[0];
+          if (!this.latestDetection || (newest.sortTime || 0) > (this.latestDetection.sortTime || 0)) {
+            console.log(`📸 [FTP ANPR] Baseline initialized from /Dharani with latest plate: ${newest.plate} (${newest.fileName})`);
+            await this.recordDetectionToDb(newest);
+          }
+        }
         for (const f of detectedFiles) {
           this.processedFiles.add(f.fileName);
         }
@@ -393,7 +515,7 @@ class FtpAnprWatcher {
       }
 
       const newFiles = detectedFiles.filter(f => !this.processedFiles.has(f.fileName));
-      for (const newFile of newFiles) {
+      for (const newFile of [...newFiles].reverse()) {
         this.processedFiles.add(newFile.fileName);
         console.log(`📸 [FTP ANPR] DETECTED VEHICLE DIRECTLY IN /Dharani: ${newFile.plate}`);
         await this.recordDetectionToDb(newFile);
@@ -410,56 +532,125 @@ class FtpAnprWatcher {
    * Save detected event into MySQL anpr_events and lookup matched vehicle
    */
   async recordDetectionToDb(fileData) {
-    const { plate, timestamp, fileName } = fileData;
-    const cleanPlate = plate.replace(/\s+/g, '').toUpperCase();
+    const { plate, timestamp, fileName, sortTime, source, force, imageUrl, cameraId } = fileData;
+    const cleanPlate = (plate || '').replace(/\s+/g, '').toUpperCase();
+    const resolvedSortTime = sortTime || Date.now();
+    const resolvedCameraId = cameraId || 'cam_gate_1';
     const event_id = `evt_FTP_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
 
-    try {
-      // 1. Insert into anpr_events
-      await pool.query(
-        `INSERT INTO anpr_events 
-         (event_id, plant_id, camera_id, vehicle_reg_no, confidence, source, status, direction, timestamp)
-         VALUES (?, 'plant_001', 'cam_gate_1', ?, 0.98, 'ANPR Camera (FTP /Dharani)', 'confirmed', 'entry', ?)`,
-        [event_id, cleanPlate, timestamp || new Date()]
-      );
+    // Build detection object and store in memory immediately so it is 100% accessible
+    const detection = {
+      success: true,
+      vehicleRegNo: cleanPlate,
+      confidence: 0.98,
+      source: source || (resolvedCameraId === 'cam_scale_1' ? 'Weighbridge Platform 1 Camera (FTP)' : 'Entry Gate ANPR Camera (FTP)'),
+      timestamp: timestamp || new Date().toISOString().replace('T', ' ').substring(0, 19),
+      sortTime: resolvedSortTime,
+      cameraId: resolvedCameraId,
+      fileName,
+      ...(imageUrl ? { imageUrl, evidenceImageUrl: imageUrl } : {}),
+      direction: 'entry',
+      matchedVehicle: {
+        make: '',
+        model: '',
+        driverName: '',
+        driverPhone: '',
+        partyName: '',
+        product: '',
+      }
+    };
 
-      // 2. Query vehicles and trips for auto-match
-      const [vehRows] = await pool.query(
-        `SELECT v.make, v.model, v.current_driver, v.current_driver_phone, t.customer_name, t.material 
-         FROM vehicles v
-         LEFT JOIN trips t ON (REPLACE(UPPER(t.vehicle_reg_no), ' ', '') = REPLACE(UPPER(v.registration_no), ' ', ''))
-         WHERE REPLACE(UPPER(v.registration_no), ' ', '') = ?
-         LIMIT 1`,
-        [cleanPlate]
-      );
+    const shouldUpdateLatest = force
+      || !this.latestDetection
+      || !this.latestDetection.sortTime
+      || resolvedSortTime >= this.latestDetection.sortTime;
 
-      const matched = vehRows.length > 0 ? vehRows[0] : null;
-
-      const detection = {
-        success: true,
-        vehicleRegNo: cleanPlate,
-        confidence: 0.98,
-        source: 'ANPR Camera (FTP /Dharani)',
-        timestamp: timestamp || new Date().toISOString(),
-        cameraId: 'cam_gate_1',
-        fileName,
-        matchedVehicle: {
-          make: matched?.make || '',
-          model: matched?.model || '',
-          driverName: matched?.current_driver || '',
-          driverPhone: matched?.current_driver_phone || '',
-          partyName: matched?.customer_name || '',
-          product: matched?.material || '',
-        }
-      };
-
+    if (shouldUpdateLatest) {
       this.latestDetection = detection;
-      this.notifyListeners(detection);
+    }
+    if (resolvedCameraId === 'cam_scale_1' && (
+      force || !this.latestScaleDetection || !this.latestScaleDetection.sortTime || resolvedSortTime >= this.latestScaleDetection.sortTime
+    )) {
+      this.latestScaleDetection = detection;
+    }
+    this.notifyListeners(detection);
+
+    // Try to record into MySQL and enrich with vehicle master match
+    try {
+      try {
+        await pool.query(
+          `INSERT INTO anpr_events 
+           (event_id, plant_id, camera_id, vehicle_reg_no, confidence, source, status, direction, timestamp)
+           VALUES (?, 'plant_001', ?, ?, 0.98, ?, 'confirmed', 'entry', ?)`,
+          [event_id, resolvedCameraId, cleanPlate, detection.source, timestamp || new Date()]
+        );
+      } catch (insertErr) {
+        if (insertErr.code === 'ER_NO_SUCH_TABLE' || (insertErr.message && insertErr.message.includes("doesn't exist"))) {
+          console.log('[FTP ANPR] anpr_events table missing, auto-creating table...');
+          await pool.query(`
+            CREATE TABLE IF NOT EXISTS anpr_events (
+              id INT AUTO_INCREMENT PRIMARY KEY,
+              event_id VARCHAR(100) NOT NULL UNIQUE,
+              event_type VARCHAR(50) DEFAULT 'ANPR_READ',
+              timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+              plant_id VARCHAR(50) DEFAULT 'plant_001',
+              camera_id VARCHAR(50) DEFAULT 'cam_gate_1',
+              vehicle_reg_no VARCHAR(50) NOT NULL,
+              confidence DECIMAL(5,4) DEFAULT 0.9800,
+              source VARCHAR(100) DEFAULT 'ANPR Camera (FTP /Dharani)',
+              status VARCHAR(50) DEFAULT 'confirmed',
+              operator_note TEXT NULL,
+              vehicle_type VARCHAR(50) NULL,
+              direction VARCHAR(20) DEFAULT 'entry',
+              created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+              updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+              INDEX idx_anpr_time (timestamp),
+              INDEX idx_anpr_plate (vehicle_reg_no),
+              INDEX idx_anpr_plant (plant_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+          `);
+          await pool.query(
+            `INSERT INTO anpr_events 
+             (event_id, plant_id, camera_id, vehicle_reg_no, confidence, source, status, direction, timestamp)
+             VALUES (?, 'plant_001', ?, ?, 0.98, ?, 'confirmed', 'entry', ?)`,
+            [event_id, resolvedCameraId, cleanPlate, detection.source, timestamp || new Date()]
+          );
+        } else {
+          console.warn('[FTP ANPR] DB insert warning:', insertErr.message);
+        }
+      }
+
+      // Query vehicles and trips for auto-match if tables exist
+      try {
+        const [vehRows] = await pool.query(
+          `SELECT v.make, v.model, v.current_driver, v.current_driver_phone, t.customer_name, t.material 
+           FROM vehicles v
+           LEFT JOIN trips t ON (REPLACE(UPPER(t.vehicle_reg_no), ' ', '') = REPLACE(UPPER(v.registration_no), ' ', ''))
+           WHERE REPLACE(UPPER(v.registration_no), ' ', '') = ?
+           LIMIT 1`,
+          [cleanPlate]
+        );
+
+        if (vehRows && vehRows.length > 0) {
+          const matched = vehRows[0];
+          detection.matchedVehicle = {
+            make: matched?.make || '',
+            model: matched?.model || '',
+            driverName: matched?.current_driver || '',
+            driverPhone: matched?.current_driver_phone || '',
+            partyName: matched?.customer_name || '',
+            product: matched?.material || '',
+          };
+          if (!this.latestDetection || this.latestDetection.fileName === detection.fileName) {
+            this.latestDetection = detection;
+          }
+        }
+      } catch (vehErr) {}
 
       return detection;
     } catch (err) {
-      console.error('[FTP ANPR] Error saving detection to DB:', err.message);
-      return null;
+      console.warn('[FTP ANPR] DB enrichment warning (cached plate preserved):', err.message);
+      return detection;
     }
   }
 
@@ -485,31 +676,34 @@ class FtpAnprWatcher {
       }
 
       const fileList = await client.list();
-      const detectedFiles = [];
-      for (const item of fileList) {
-        if (!item.isDirectory) {
-          const parsed = this.parseFileName(item.name);
-          if (parsed) {
-            detectedFiles.push({
-              ...parsed,
-              size: item.size,
-            });
-          }
-        }
-      }
-
-      detectedFiles.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-
-      if (detectedFiles.length > 0) {
-        const latest = detectedFiles[0];
-        console.log(`[FTP ANPR] Forcing sync of latest file from /Dharani: ${latest.plate} (${latest.fileName})`);
-        return await this.recordDetectionToDb(latest);
-      }
-
-      // If Dharani has none, check camera source (sarath)
+      const dharaniDetected = this.extractDetectedFiles(fileList, null, 'Weighbridge / Gate FTP (/Dharani)');
       client.close();
-      return await this.syncLatestFromCameraSource();
 
+      const camLatest = await this.getLatestFromCameraSource().catch(() => null);
+      const dharaniLatest = dharaniDetected[0] || null;
+
+      if (dharaniLatest && camLatest) {
+        if ((camLatest.sortTime || 0) > (dharaniLatest.sortTime || 0)) {
+          console.log(`[FTP ANPR] Forcing sync of newer camera FTP file: ${camLatest.plate} (${camLatest.fileName})`);
+          await this.mirrorToDharani(camLatest.remotePath, camLatest.fileName);
+          return await this.recordDetectionToDb({ ...camLatest, force: true });
+        }
+        console.log(`[FTP ANPR] Forcing sync of latest file from /Dharani: ${dharaniLatest.plate} (${dharaniLatest.fileName})`);
+        return await this.recordDetectionToDb({ ...dharaniLatest, force: true });
+      }
+
+      if (dharaniLatest) {
+        console.log(`[FTP ANPR] Forcing sync of latest file from /Dharani: ${dharaniLatest.plate} (${dharaniLatest.fileName})`);
+        return await this.recordDetectionToDb({ ...dharaniLatest, force: true });
+      }
+
+      if (camLatest) {
+        console.log(`[FTP ANPR] Forcing sync of latest file from camera source: ${camLatest.plate} (${camLatest.fileName})`);
+        await this.mirrorToDharani(camLatest.remotePath, camLatest.fileName);
+        return await this.recordDetectionToDb({ ...camLatest, force: true });
+      }
+
+      return null;
     } catch (err) {
       console.error('[FTP ANPR] syncLatestExisting error:', err.message);
       throw err;
@@ -518,7 +712,7 @@ class FtpAnprWatcher {
     }
   }
 
-  async syncLatestFromCameraSource() {
+  async getLatestFromCameraSource() {
     const client = new ftp.Client();
     client.ftp.verbose = false;
 
@@ -532,33 +726,160 @@ class FtpAnprWatcher {
       });
 
       const fileList = await client.list('/');
-      const detectedFiles = [];
-      for (const item of fileList) {
-        if (!item.isDirectory) {
-          const parsed = this.parseFileName(item.name);
-          if (parsed) {
-            detectedFiles.push({
-              ...parsed,
-              remotePath: item.name,
-              size: item.size,
-            });
+      const detectedFiles = this.extractDetectedFiles(fileList, '/', 'Entry Gate Camera');
+      const latest = detectedFiles[0] || null;
+      if (latest) {
+        const localSnap = path.join(snapshotsDir, latest.fileName);
+        try {
+          if (!fs.existsSync(localSnap)) {
+            await client.downloadTo(localSnap, latest.remotePath);
           }
-        }
+          latest.imageUrl = `/snapshots/${latest.fileName}`;
+        } catch (e) {}
       }
-
-      detectedFiles.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-
-      if (detectedFiles.length > 0) {
-        const latest = detectedFiles[0];
-        console.log(`[FTP ANPR] Syncing latest from camera source: ${latest.plate} (${latest.fileName})`);
-        await this.mirrorToDharani(latest.remotePath, latest.fileName);
-        return await this.recordDetectionToDb(latest);
-      }
-
-      return null;
+      return latest;
     } finally {
       client.close();
     }
+  }
+
+  async syncLatestFromCameraSource() {
+    const latest = await this.getLatestFromCameraSource();
+    if (latest) {
+      console.log(`[FTP ANPR] Syncing latest from camera source: ${latest.plate} (${latest.fileName})`);
+      await this.mirrorToDharani(latest.remotePath, latest.fileName);
+      return await this.recordDetectionToDb({ ...latest, force: true });
+    }
+    return null;
+  }
+
+  /**
+   * Parse timestamp from raw FTP camera image filenames (e.g. 192.168.10.202_01_20261202195510123_...)
+   */
+  extractTimestampFromName(fileName, modifiedAt = null) {
+    const m = String(fileName || '').match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
+    if (m) {
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+      if (!Number.isNaN(d.getTime())) return d.getTime();
+    }
+    if (modifiedAt) {
+      const d = modifiedAt instanceof Date ? modifiedAt : new Date(modifiedAt);
+      if (!Number.isNaN(d.getTime()) && d.getTime() > 1500000000000) return d.getTime();
+    }
+    return 0;
+  }
+
+  /**
+   * Fallback lookup on FTP specifically for Weighbridge Platform 1 camera (192.168.10.202 / cam_scale_1)
+   * comparing recent date and timestamp when live feed cannot capture the vehicle plate.
+   */
+  async syncLatestPlatform1Fallback({ minAllowedTime = 0, cameraIp = '192.168.10.202', maxAgeMs = 15 * 60 * 1000 } = {}) {
+    const minTs = minAllowedTime > 0 ? minAllowedTime : (Date.now() - maxAgeMs);
+
+    const inspectFtpSource = async (cfg, dir, label) => {
+      const client = new ftp.Client();
+      client.ftp.verbose = false;
+      try {
+        await client.access({
+          host: cfg.host,
+          port: cfg.port,
+          user: cfg.user,
+          password: cfg.password,
+          secure: cfg.secure,
+        });
+        if (dir && dir !== '/' && dir !== '.') {
+          await client.ensureDir(dir);
+        }
+        const fileList = await client.list();
+        const detected = this.extractDetectedFiles(fileList, dir === '.' ? '/' : dir, label);
+
+        // 1. Prefer files belonging to Platform 1 IP (192.168.10.202) / cam_scale_1 within recent timestamp
+        const p1Plates = detected.filter(f =>
+          (f.cameraId === 'cam_scale_1' || (f.fileName || '').includes(cameraIp)) &&
+          (f.sortTime || 0) >= minTs
+        );
+        const recentPlates = detected.filter(f => (f.sortTime || 0) >= minTs);
+        const chosenPlate = p1Plates[0] || recentPlates[0] || null;
+
+        // 2. Also check raw Platform 1 FTP images (192.168.10.202_*.jpg) in case filename lacks plate text
+        const rawP1Images = fileList
+          .filter(it => !it.isDirectory && /\.(jpg|jpeg|png)$/i.test(it.name) && it.name.includes(cameraIp))
+          .map(it => ({
+            fileName: it.name,
+            remotePath: dir === '/' ? it.name : `${dir}/${it.name}`,
+            sortTime: this.extractTimestampFromName(it.name, it.modifiedAt || it.rawModifiedAt),
+          }))
+          .filter(it => it.sortTime >= minTs)
+          .sort((a, b) => b.sortTime - a.sortTime);
+
+        const latestRawP1 = rawP1Images[0] || null;
+
+        // If raw 192.168.10.202 image is newer than any filename-based plate, try OCR/download on it
+        if (latestRawP1 && (!chosenPlate || latestRawP1.sortTime > (chosenPlate.sortTime || 0))) {
+          const localSnap = path.join(snapshotsDir, latestRawP1.fileName);
+          try {
+            if (!fs.existsSync(localSnap)) {
+              await client.downloadTo(localSnap, latestRawP1.remotePath);
+            }
+            const imgBuf = fs.readFileSync(localSnap);
+            const ocrRes = await anprProcessor.detectPlate(imgBuf, 'cam_scale_1').catch(() => null);
+            if (ocrRes?.success && ocrRes.plates?.length > 0) {
+              const dt = new Date(latestRawP1.sortTime || Date.now());
+              const pad = (n) => String(n).padStart(2, '0');
+              const tsStr = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+              return {
+                plate: ocrRes.plates[0].plate,
+                fileName: latestRawP1.fileName,
+                cameraId: 'cam_scale_1',
+                source: `Weighbridge Platform 1 Camera (${cameraIp} FTP OCR)`,
+                sortTime: latestRawP1.sortTime,
+                timestamp: tsStr,
+                imageUrl: `/snapshots/${latestRawP1.fileName}`,
+                force: true,
+              };
+            }
+          } catch {}
+        }
+
+        if (chosenPlate) {
+          const localSnap = path.join(snapshotsDir, chosenPlate.fileName);
+          try {
+            if (!fs.existsSync(localSnap) && chosenPlate.remotePath) {
+              await client.downloadTo(localSnap, chosenPlate.remotePath);
+            }
+            chosenPlate.imageUrl = `/snapshots/${chosenPlate.fileName}`;
+          } catch {}
+          return {
+            ...chosenPlate,
+            cameraId: 'cam_scale_1',
+            source: `Weighbridge Platform 1 Camera (${cameraIp} FTP)`,
+            force: true,
+          };
+        }
+
+        return null;
+      } catch {
+        return null;
+      } finally {
+        client.close();
+      }
+    };
+
+    const [camRes, demoRes] = await Promise.all([
+      inspectFtpSource(this.cameraConfig, '/', `Weighbridge Platform 1 Camera (${cameraIp} FTP)`),
+      inspectFtpSource(this.demoConfig, this.demoConfig.remoteDir || '/Dharani', `Weighbridge Platform 1 Camera (${cameraIp} /Dharani FTP)`),
+    ]);
+
+    const best = [camRes, demoRes]
+      .filter(Boolean)
+      .sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0))[0] || null;
+
+    if (best) {
+      console.log(`📸 [FTP Platform 1 Fallback] Matched recent vehicle ${best.plate} (${best.fileName} @ ${best.timestamp})`);
+      return await this.recordDetectionToDb(best);
+    }
+
+    return null;
   }
 
   /**
@@ -569,10 +890,18 @@ class FtpAnprWatcher {
   }
 
   /**
+   * Get current latest Weighbridge Platform 1 (cam_scale_1) detection
+   */
+  getLatestScaleDetection() {
+    return this.latestScaleDetection;
+  }
+
+  /**
    * Clear current latest detection
    */
   clearLatestDetection() {
     this.latestDetection = null;
+    this.latestScaleDetection = null;
   }
 
   /**

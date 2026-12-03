@@ -1,13 +1,14 @@
 export interface CameraDevice {
-  id: string;
+  id?: string;
+  device_id: string;
   name: string;
   model: string;
-  location: 'entry' | 'exit' | 'weighbridge';
-  ipAddress: string;
-  macAddress: string;
-  status: 'online' | 'offline' | 'configuring' | 'error';
-  lastSeen: string;
-  firmware: string;
+  location: string;
+  ip_address: string;
+  mac_address?: string;
+  status: 'online' | 'offline' | 'standby' | 'error';
+  last_seen?: string;
+  firmware?: string;
 }
 
 export interface NetworkConfig {
@@ -74,8 +75,8 @@ export interface WebhookConfig {
 export interface RTSPConfig {
   enabled: boolean;
   url: string;
-  directUrl: string; // Full RTSP URL for direct input
-  useDirectUrl: boolean; // Toggle between constructed URL and direct URL
+  directUrl: string;
+  useDirectUrl: boolean;
   port: number;
   username: string;
   password: string;
@@ -84,7 +85,7 @@ export interface RTSPConfig {
   reconnectInterval: number;
   bufferSize: number;
   lowLatencyMode: boolean;
-  hlsProxyUrl: string; // Optional HLS proxy URL for browser playback
+  hlsProxyUrl: string;
 }
 
 export interface DeviceConfiguration {
@@ -95,4 +96,73 @@ export interface DeviceConfiguration {
   anpr: ANPRConfig;
   webhook: WebhookConfig;
   rtsp: RTSPConfig;
+}
+
+// ==================== WEIGHBRIDGE SCALE DEVICE ====================
+export interface WeighbridgeScaleDevice {
+  id: string;
+  device_code: string;
+  display_name: string;
+  manufacturer: string;
+  model: string;
+  serial_number: string;
+  capacity_kg: number;
+  port: string;
+  baud_rate: number;
+  interface_type: string;
+  data_bits: number;
+  stop_bits: number;
+  parity: string;
+  sample_time_ms: number;
+  unit_type: string;
+  mode: 'serial' | 'file_monitor' | 'tcp';
+  file_path?: string;
+  tcp_host?: string;
+  tcp_port?: number;
+  is_active: boolean | number;
+  status: 'online' | 'offline' | 'standby' | 'error';
+  isConnected?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+// ==================== PRINTER DEVICE ====================
+export interface PrinterDevice {
+  id: string;
+  name: string;
+  model: string;
+  type: 'thermal_80mm' | 'dot_matrix' | 'laser_a4' | 'laser_a5';
+  connection_type: 'system' | 'network_tcp' | 'usb' | 'serial';
+  ip_address?: string | null;
+  port?: number;
+  paper_size: string;
+  copies: number;
+  auto_print_on_completion: boolean | number;
+  print_qr_code: boolean | number;
+  print_images: boolean | number;
+  is_default: boolean | number;
+  status: 'online' | 'offline' | 'standby';
+  notes?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+// ==================== FTP PROFILE ====================
+export interface FtpDeviceConfig {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  password?: string;
+  remote_dir: string;
+  secure: boolean | number;
+  passive: boolean | number;
+  is_active: boolean | number;
+  status: 'online' | 'offline' | 'standby';
+  purpose: 'anpr_snapshots' | 'cloud_backup' | 'logs';
+  last_test_at?: string | null;
+  last_test_status?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }

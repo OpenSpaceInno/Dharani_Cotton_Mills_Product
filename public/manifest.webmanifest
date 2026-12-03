@@ -1,0 +1,26 @@
+{
+  "name": "Dharani Weighbridge Admin",
+  "short_name": "Dharani Admin",
+  "description": "Admin-only Mobile Console for Dashboard, Gate Monitor, Reports, and Real-Time Vehicle IN/OUT Alerts.",
+  "start_url": "/mobile",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/logo-d-transparent.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/logo-d-transparent.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
+

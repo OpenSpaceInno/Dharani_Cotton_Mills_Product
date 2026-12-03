@@ -1,8 +1,6 @@
 // ANPR Processing Module
 // This module handles automatic license plate recognition from camera frames
-
-import axios from 'axios';
-import FormData from 'form-data';
+import { captureRtspFrame } from './ffmpeg-helper.js';
 
 class ANPRProcessor {
   constructor() {
@@ -70,28 +68,33 @@ class ANPRProcessor {
     
     // Handle different image input types
     if (Buffer.isBuffer(imageData)) {
-      formData.append('upload', imageData, { filename: 'frame.jpg' });
+      formData.append('upload', new Blob([imageData], { type: 'image/jpeg' }), 'frame.jpg');
     } else if (typeof imageData === 'string') {
-      // Base64 or URL
       if (imageData.startsWith('http')) {
         formData.append('upload', imageData);
       } else {
         const buffer = Buffer.from(imageData.replace(/^data:image\/\w+;base64,/, ''), 'base64');
-        formData.append('upload', buffer, { filename: 'frame.jpg' });
+        formData.append('upload', new Blob([buffer], { type: 'image/jpeg' }), 'frame.jpg');
       }
     }
 
     formData.append('regions', this.config.region);
 
-    const response = await axios.post(this.config.cloudUrl, formData, {
+    const res = await fetch(this.config.cloudUrl, {
+      method: 'POST',
       headers: {
-        ...formData.getHeaders(),
         'Authorization': `Token ${this.config.apiKey}`,
       },
-      timeout: 10000,
+      body: formData,
+      signal: AbortSignal.timeout(10000),
     });
 
-    const results = response.data.results || [];
+    if (!res.ok) {
+      throw new Error(`ANPR cloud API error: HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const results = data.results || [];
     
     return {
       success: true,
@@ -104,7 +107,7 @@ class ANPRProcessor {
           bbox: r.box,
           vehicle: r.vehicle,
         })),
-      processingTime: response.data.processing_time,
+      processingTime: data.processing_time,
       timestamp: new Date().toISOString(),
     };
   }
@@ -113,16 +116,22 @@ class ANPRProcessor {
    * Local detection using OpenALPR
    */
   async localDetection(imageData) {
-    // Implement OpenALPR local processing
-    // This requires OpenALPR to be installed locally
-    const response = await axios.post(`${this.config.localUrl}/recognize`, {
-      image: imageData.toString('base64'),
-      regions: [this.config.region],
-    }, {
-      timeout: 10000,
+    const res = await fetch(`${this.config.localUrl}/recognize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image: imageData.toString('base64'),
+        regions: [this.config.region],
+      }),
+      signal: AbortSignal.timeout(10000),
     });
 
-    const results = response.data.results || [];
+    if (!res.ok) {
+      throw new Error(`ANPR local API error: HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const results = data.results || [];
     
     return {
       success: true,
@@ -151,15 +160,13 @@ class ANPRProcessor {
   }
 
   /**
-   * Extract frame from RTSP stream
+   * Extract frame from RTSP stream via bundled FFmpeg
    * @param {string} rtspUrl - RTSP stream URL
-   * @returns {Promise<Buffer>} Image buffer
+   * @param {number} timeoutMs - Capture timeout in milliseconds
+   * @returns {Promise<Buffer>} JPEG image buffer
    */
-  async captureFrame(rtspUrl) {
-    // This would use ffmpeg to capture a frame from RTSP stream
-    // For now, return null to indicate frame capture is not implemented
-    // In production, use: ffmpeg -i rtsp://... -vframes 1 -f image2pipe -
-    throw new Error('Frame capture not implemented - use webhook from camera');
+  async captureFrame(rtspUrl, timeoutMs = 8000) {
+    return await captureRtspFrame(rtspUrl, { timeoutMs });
   }
 
   /**

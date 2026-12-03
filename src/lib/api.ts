@@ -1,26 +1,134 @@
-// API client for MySQL backend
+// API client for MySQL backend (supports web reverse-proxy /api and native Capacitor APK custom server origin)
+export const MOBILE_SERVER_URL_KEY = 'rmc_mobile_server_url';
+
+export const getCustomServerOrigin = (): string => {
+  if (typeof window === 'undefined') return '';
+  return (localStorage.getItem(MOBILE_SERVER_URL_KEY) || '').trim().replace(/\/+$/, '');
+};
+
+export const setCustomServerOrigin = (origin: string) => {
+  if (typeof window === 'undefined') return;
+  const cleaned = origin.trim().replace(/\/+$/, '').replace(/\/api$/i, '');
+  if (cleaned) {
+    localStorage.setItem(MOBILE_SERVER_URL_KEY, cleaned);
+  } else {
+    localStorage.removeItem(MOBILE_SERVER_URL_KEY);
+  }
+};
+
+const DEFAULT_CLOUD_ORIGIN = (import.meta.env.VITE_CLOUD_API_URL || 'http://213.210.37.249:3001')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/i, '');
+const DEFAULT_LAN_ORIGIN = (import.meta.env.VITE_LAN_API_URL || 'http://192.168.0.18:3001')
+  .trim()
+  .replace(/\/+$/, '')
+  .replace(/\/api$/i, '');
+const NATIVE_RESOLVED_ORIGIN_KEY = 'rmc_mobile_resolved_origin_session';
+
+const isNativeCapacitor = () =>
+  typeof window !== 'undefined' &&
+  (window.location?.protocol === 'capacitor:' ||
+    Boolean((window as any).Capacitor?.isNativePlatform?.()));
+
+let nativeOriginPromise: Promise<string> | null = null;
+
+async function probeMobileApiOrigin(origin: string, timeoutMs: number): Promise<boolean> {
+  if (!origin) return false;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(`${origin}/api/mobile/dashboard`, {
+      method: 'GET',
+      signal: ctrl?.signal,
+    });
+    // Updated mobile backend returns 401/200; legacy un-updated backend returns 404.
+    return res.status !== 404;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function resolveNativeServerOrigin(force = false): Promise<string> {
+  if (!isNativeCapacitor()) {
+    return getCustomServerOrigin() || DEFAULT_CLOUD_ORIGIN;
+  }
+  const customOrigin = getCustomServerOrigin();
+  if (customOrigin && customOrigin !== DEFAULT_CLOUD_ORIGIN) {
+    return customOrigin;
+  }
+  if (!force && typeof sessionStorage !== 'undefined') {
+    const cached = sessionStorage.getItem(NATIVE_RESOLVED_ORIGIN_KEY);
+    if (cached) return cached;
+  }
+  if (!force && nativeOriginPromise) return nativeOriginPromise;
+
+  nativeOriginPromise = (async () => {
+    let chosen = DEFAULT_CLOUD_ORIGIN;
+    const cloudHasMobile = await probeMobileApiOrigin(DEFAULT_CLOUD_ORIGIN, 2500);
+    if (!cloudHasMobile && DEFAULT_LAN_ORIGIN) {
+      const lanHasMobile = await probeMobileApiOrigin(DEFAULT_LAN_ORIGIN, 2000);
+      if (lanHasMobile) {
+        chosen = DEFAULT_LAN_ORIGIN;
+      }
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(NATIVE_RESOLVED_ORIGIN_KEY, chosen);
+    }
+    return chosen;
+  })();
+
+  try {
+    return await nativeOriginPromise;
+  } finally {
+    nativeOriginPromise = null;
+  }
+}
+
 const getApiBaseUrl = () => {
+  const customOrigin = getCustomServerOrigin();
+  if (customOrigin && customOrigin !== DEFAULT_CLOUD_ORIGIN) {
+    return `${customOrigin}/api`;
+  }
+  if (isNativeCapacitor()) {
+    const resolved =
+      typeof sessionStorage !== 'undefined'
+        ? sessionStorage.getItem(NATIVE_RESOLVED_ORIGIN_KEY)
+        : null;
+    return `${resolved || DEFAULT_CLOUD_ORIGIN}/api`;
+  }
   if (import.meta.env.VITE_API_URL) {
     return import.meta.env.VITE_API_URL;
   }
-  // In browser environments (both local Vite dev proxy and production Nginx/Traefik reverse proxy)
   if (typeof window !== 'undefined' && window.location) {
+    if (window.location.protocol === 'file:') {
+      return `${DEFAULT_CLOUD_ORIGIN}/api`;
+    }
     return '/api';
   }
   return 'http://localhost:3001/api';
 };
 
-const API_BASE_URL = getApiBaseUrl();
-
 class ApiClient {
-  private baseUrl: string;
+  public getBaseUrl(): string {
+    return getApiBaseUrl();
+  }
 
-  constructor(baseUrl: string) {
-    this.baseUrl = baseUrl;
+  public getOrigin(): string {
+    const base = getApiBaseUrl();
+    if (base.startsWith('http://') || base.startsWith('https://')) {
+      return base.replace(/\/api$/i, '');
+    }
+    return typeof window !== 'undefined' ? window.location.origin : '';
   }
 
   private async request<T>(endpoint: string, options?: RequestInit): Promise<T> {
-    const url = `${this.baseUrl}${endpoint}`;
+    if (isNativeCapacitor()) {
+      await resolveNativeServerOrigin(endpoint === '/auth/login');
+    }
+    const url = `${getApiBaseUrl()}${endpoint}`;
     const token = typeof window !== 'undefined' ? localStorage.getItem('rmc_auth_token') : null;
     const response = await fetch(url, {
       ...options,
@@ -32,6 +140,12 @@ class ApiClient {
     });
 
     if (!response.ok) {
+      if (response.status === 401 && endpoint !== '/auth/login' && typeof window !== 'undefined') {
+        localStorage.removeItem('rmc_auth_token');
+        localStorage.removeItem('rmc_auth_user');
+        localStorage.removeItem('rmc_auth_role');
+        window.dispatchEvent(new Event('rmc_auth_expired'));
+      }
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
       throw new Error(error.error || `HTTP ${response.status}`);
     }
@@ -76,15 +190,42 @@ class ApiClient {
     });
   }
 
+  async deleteUser(id: string) {
+    return this.request<{ success: boolean; message: string }>('/auth/users/' + id, {
+      method: 'DELETE',
+    });
+  }
+
   async getRoles() {
     return this.request<any[]>('/auth/roles');
   }
 
+  async createRole(data: any) {
+    return this.request<{ success: boolean; id: string; message: string }>('/auth/roles', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
   async updateRole(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/auth/roles/' + id, {
+    const res = await this.request<{ success: boolean; message: string }>('/auth/roles/' + id, {
       method: 'PUT',
       body: JSON.stringify(data),
     });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('rmc_auth_refresh'));
+    }
+    return res;
+  }
+
+  async deleteRole(id: string) {
+    const res = await this.request<{ success: boolean; message: string }>('/auth/roles/' + id, {
+      method: 'DELETE',
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('rmc_auth_refresh'));
+    }
+    return res;
   }
 
   // Health check
@@ -161,6 +302,112 @@ class ApiClient {
 
   async saveNetworkConfig(data: any) {
     return this.request<{ success: boolean }>('/network-config', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  // ==================== WEIGHBRIDGE INDICATOR DEVICES ====================
+  async getWeighbridgeDevices() {
+    return this.request<any[]>('/weighbridge-devices');
+  }
+
+  async createWeighbridgeDevice(data: any) {
+    return this.request<{ success: boolean; id: string }>('/weighbridge-devices', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async updateWeighbridgeDevice(id: string, data: any) {
+    return this.request<{ success: boolean }>(`/weighbridge-devices/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deleteWeighbridgeDevice(id: string) {
+    return this.request<{ success: boolean }>(`/weighbridge-devices/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async activateWeighbridgeDevice(id: string) {
+    return this.request<{ success: boolean; message: string }>(`/weighbridge-devices/${id}/activate`, {
+      method: 'POST',
+    });
+  }
+
+  // ==================== PRINTER DEVICES ====================
+  async getPrinters() {
+    return this.request<any[]>('/printers');
+  }
+
+  async createPrinter(data: any) {
+    return this.request<{ success: boolean; id: string }>('/printers', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async updatePrinter(id: string, data: any) {
+    return this.request<{ success: boolean }>(`/printers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deletePrinter(id: string) {
+    return this.request<{ success: boolean }>(`/printers/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async setDefaultPrinter(id: string) {
+    return this.request<{ success: boolean }>(`/printers/${id}/default`, {
+      method: 'POST',
+    });
+  }
+
+  async testPrinter(id: string) {
+    return this.request<{ success: boolean; message: string }>(`/printers/${id}/test`, {
+      method: 'POST',
+    });
+  }
+
+  // ==================== FTP SERVER CONFIGS ====================
+  async getFtpConfigs() {
+    return this.request<any[]>('/ftp-configs');
+  }
+
+  async createFtpConfig(data: any) {
+    return this.request<{ success: boolean; id: string }>('/ftp-configs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async updateFtpConfig(id: string, data: any) {
+    return this.request<{ success: boolean }>(`/ftp-configs/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deleteFtpConfig(id: string) {
+    return this.request<{ success: boolean }>(`/ftp-configs/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async activateFtpConfig(id: string) {
+    return this.request<{ success: boolean; message: string }>(`/ftp-configs/${id}/activate`, {
+      method: 'POST',
+    });
+  }
+
+  async testFtpProfile(data: any) {
+    return this.request<{ success: boolean; message?: string; error?: string }>('/ftp-configs/test', {
       method: 'POST',
       body: JSON.stringify(data),
     });
@@ -276,6 +523,11 @@ class ApiClient {
   }
 
 
+  // Dashboard
+  async getDashboardSummary() {
+    return this.request<any>('/dashboard/summary');
+  }
+
   // Weighbridge (Phase 2 MySQL API)
   async getWeighbridgeSessions(status?: string) {
     const query = status && status !== 'all' ? '?status=' + encodeURIComponent(status) : '';
@@ -322,6 +574,16 @@ class ApiClient {
   async getPendingVehicleByNo(vehicleNo: string) {
     return this.request<{ success: boolean; session?: any; message?: string }>(
       `/weighbridge/pending-vehicle/${encodeURIComponent(vehicleNo)}`
+    );
+  }
+
+  async getSavedParties() {
+    return this.request<any[]>('/weighbridge/parties');
+  }
+
+  async getPartyDetails(partyName: string) {
+    return this.request<{ success: boolean; party: any }>(
+      `/weighbridge/party-details/${encodeURIComponent(partyName)}`
     );
   }
 
@@ -464,264 +726,6 @@ class ApiClient {
     });
   }
 
-  // Trips & Tracking (Phase 2 MySQL API)
-  async getTrips(status?: string) {
-    const query = status && status !== 'all' ? '?status=' + encodeURIComponent(status) : '';
-    return this.request<any[]>('/trips' + query);
-  }
-
-  async getTrip(id: string) {
-    return this.request<any>('/trips/' + id);
-  }
-
-  async createTrip(data: any) {
-    return this.request<{ success: boolean; id: string; tripNumber: string; message: string }>('/trips', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async updateTrip(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/trips/' + id, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async updateTripStatus(id: string, status: string, description?: string, location?: any) {
-    return this.request<{ success: boolean; status: string; message: string }>('/trips/' + id + '/status', {
-      method: 'PUT',
-      body: JSON.stringify({ status, description, location }),
-    });
-  }
-
-  async getTripEvents(tripId: string) {
-    return this.request<any[]>('/trips/' + tripId + '/events');
-  }
-
-  async createTripEvent(tripId: string, data: any) {
-    return this.request<{ success: boolean; id: string; message: string }>('/trips/' + tripId + '/events', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-
-  // Loading Bays & Sessions (Phase 3 MySQL API)
-  async getLoadingBays() {
-    return this.request<any[]>('/loading-bays');
-  }
-
-  async getLoadingBay(id: string) {
-    return this.request<any>('/loading-bays/' + id);
-  }
-
-  async updateLoadingBay(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/loading-bays/' + id, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async createLoadingSession(data: any) {
-    return this.request<{ success: boolean; sessionId: string; message: string }>('/loading-sessions', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  // Dispatches (Phase 3 MySQL API)
-  async getDispatches(status?: string) {
-    const query = status && status !== 'all' ? '?status=' + encodeURIComponent(status) : '';
-    return this.request<any[]>('/dispatches' + query);
-  }
-
-  async createDispatch(data: any) {
-    return this.request<{ success: boolean; id: string; message: string }>('/dispatches', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async approveDispatch(id: string, approvedBy?: string, route?: any) {
-    return this.request<{ success: boolean; message: string }>('/dispatches/' + id + '/approve', {
-      method: 'PUT',
-      body: JSON.stringify({ approvedBy, route }),
-    });
-  }
-
-  async rejectDispatch(id: string, reason?: string) {
-    return this.request<{ success: boolean; message: string }>('/dispatches/' + id + '/reject', {
-      method: 'PUT',
-      body: JSON.stringify({ reason }),
-    });
-  }
-
-  // Exit Verifications (Phase 3 MySQL API)
-  async getExitVerifications() {
-    return this.request<any[]>('/exit-verifications');
-  }
-
-  async createExitVerification(data: any) {
-    return this.request<{ success: boolean; id: string; verificationId: string; message: string }>('/exit-verifications', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  // Incidents (Phase 3 MySQL API)
-  async getIncidents(params?: { status?: string; severity?: string }) {
-    const q = params ? '?' + new URLSearchParams(params as any).toString() : '';
-    return this.request<any[]>('/incidents' + q);
-  }
-
-  async createIncident(data: any) {
-    return this.request<{ success: boolean; id: string; incidentNumber: string; message: string }>('/incidents', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async updateIncident(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/incidents/' + id, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-
-  // Fuel Records (Phase 4 MySQL API)
-  async getFuelRecords(vehicleId?: string) {
-    const q = vehicleId ? '?vehicleId=' + encodeURIComponent(vehicleId) : '';
-    return this.request<any[]>('/fuel-records' + q);
-  }
-
-  async createFuelRecord(data: any) {
-    return this.request<{ success: boolean; id: string; message: string }>('/fuel-records', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  
-  async updateFuelRecord(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/fuel-records/' + id, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async deleteFuelRecord(id: string) {
-    return this.request<{ success: boolean; message: string }>('/fuel-records/' + id, {
-      method: 'DELETE',
-    });
-  }
-
-  // Maintenance Tasks (Phase 4 MySQL API)
-  async getMaintenanceTasks(params?: { status?: string; vehicleId?: string }) {
-    const q = params ? '?' + new URLSearchParams(params as any).toString() : '';
-    return this.request<any[]>('/maintenance-tasks' + q);
-  }
-
-  async createMaintenanceTask(data: any) {
-    return this.request<{ success: boolean; id: string; message: string }>('/maintenance-tasks', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async updateMaintenanceTask(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/maintenance-tasks/' + id, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  
-  async deleteMaintenanceTask(id: string) {
-    return this.request<{ success: boolean; message: string }>('/maintenance-tasks/' + id, {
-      method: 'DELETE',
-    });
-  }
-
-  // Inventory (Phase 4 MySQL API)
-  async getInventory(category?: string) {
-    const q = category && category !== 'all' ? '?category=' + encodeURIComponent(category) : '';
-    return this.request<any[]>('/inventory' + q);
-  }
-
-  async createInventoryItem(data: any) {
-    return this.request<{ success: boolean; id: string; message: string }>('/inventory', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async updateInventoryItem(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/inventory/' + id, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  
-  async deleteInventoryItem(id: string) {
-    return this.request<{ success: boolean; message: string }>('/inventory/' + id, {
-      method: 'DELETE',
-    });
-  }
-
-  async getStockMovements(itemId?: string) {
-    const q = itemId ? '?itemId=' + encodeURIComponent(itemId) : '';
-    return this.request<any[]>('/stock-movements' + q);
-  }
-
-  async createStockMovement(data: any) {
-    return this.request<{ success: boolean; id: string; message: string }>('/stock-movements', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  // Invoices & Payments (Phase 4 MySQL API)
-  async getInvoices(params?: { status?: string; customerId?: string }) {
-    const q = params ? '?' + new URLSearchParams(params as any).toString() : '';
-    return this.request<any[]>('/invoices' + q);
-  }
-
-  async createInvoice(data: any) {
-    return this.request<{ success: boolean; id: string; invoiceNumber: string; message: string }>('/invoices', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async recordPayment(data: any) {
-    return this.request<{ success: boolean; id: string; message: string }>('/payments', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
-  }
-
-  
-  async getPayments(invoiceId?: string) {
-    const q = invoiceId ? '?invoiceId=' + encodeURIComponent(invoiceId) : '';
-    return this.request<any[]>('/payments' + q);
-  }
-
-  async updateInvoice(id: string, data: any) {
-    return this.request<{ success: boolean; message: string }>('/invoices/' + id, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
-  }
-
-  async deleteInvoice(id: string) {
-    return this.request<{ success: boolean; message: string }>('/invoices/' + id, {
-      method: 'DELETE',
-    });
-  }
-
   // Audit Logs (Phase 4 MySQL API)
   async getAuditLogs(params?: { module?: string; severity?: string; limit?: number }) {
     const q = params ? '?' + new URLSearchParams(params as any).toString() : '';
@@ -817,6 +821,25 @@ class ApiClient {
     return this.request<{ success: boolean; partyTotals: any[]; grandTotals: any }>(`/reports/party-totals?${query.toString()}`);
   }
 
+  async getVehicleStats(params: Record<string, any> = {}) {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        query.append(k, String(v));
+      }
+    });
+    return this.request<{ success: boolean; count: number; vehicleStats: any[] }>(`/reports/vehicle-stats?${query.toString()}`);
+  }
+
+  async getFilterOptions() {
+    return this.request<{
+      parties: string[];
+      products: string[];
+      statuses: string[];
+      users: string[];
+    }>('/reports/filter-options');
+  }
+
   async getReportTransactionForPrint(id: string | number) {
     return this.request<{
       success: boolean;
@@ -831,11 +854,15 @@ class ApiClient {
   async getLatestGateVehicle() {
     return this.request<{
       success: boolean;
+      vehicleOnPlatform?: boolean;
+      weight?: number;
       vehicleRegNo?: string;
       confidence?: number;
       source?: string;
       timestamp?: string;
       cameraId?: string;
+      imageUrl?: string;
+      evidenceImageUrl?: string;
       matchedVehicle?: {
         make?: string;
         model?: string;
@@ -847,7 +874,7 @@ class ApiClient {
     }>('/gate/latest-vehicle');
   }
 
-  async postLatestGateVehicle(data: { vehicleRegNo: string; confidence?: number; source?: string; cameraId?: string }) {
+  async postLatestGateVehicle(data: { vehicleRegNo: string; confidence?: number; source?: string; cameraId?: string; imageUrl?: string }) {
     return this.request<{ success: boolean; vehicleRegNo: string; message: string }>('/gate/latest-vehicle', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -902,9 +929,115 @@ class ApiClient {
     });
   }
 
+  // ==================== ADMIN MOBILE APP API ====================
+  async getMobileDashboard() {
+    return this.request<{
+      admin: { id: string; username: string; name: string; roleId: string; roleName: string };
+      plantId: string;
+      serverTime: string;
+      kpis: {
+        vehiclesTotalToday?: number;
+        vehiclesInToday: number;
+        vehiclesOutToday: number;
+        completedSlipsToday: number;
+        pendingSlipsToday: number;
+        totalNetTonnesToday: number;
+        insideYardCount: number;
+      };
+      latestVehicle: {
+        vehicleRegNo: string;
+        cameraId: string;
+        source: string;
+        direction?: 'IN' | 'OUT';
+        imageUrl: string;
+        timestamp: string;
+      } | null;
+      hourlyTraffic: Array<{ hour: string; inCount: number; outCount: number }>;
+      recentAlerts: Array<any>;
+      recentSlips: Array<any>;
+    }>('/mobile/dashboard');
+  }
 
+  async getMobileGateFeed(cameraId?: string, refresh = false) {
+    const params = new URLSearchParams();
+    if (cameraId) params.set('cameraId', cameraId);
+    if (refresh) params.set('refresh', '1');
+    const qs = params.toString();
+    return this.request<{
+      activeCameraId?: string;
+      ftpUser?: string | null;
+      cameras: Array<{ id: string; name: string; location: string; ipAddress: string; status: string }>;
+      events: Array<{
+        id: string;
+        vehicleRegNo: string;
+        cameraId: string;
+        direction: 'IN' | 'OUT';
+        source: string;
+        ftpFile?: string;
+        imageUrl: string;
+        timestamp: string;
+      }>;
+    }>(`/mobile/gate-feed${qs ? `?${qs}` : ''}`);
+  }
+
+  async getMobileReports(range: 'today' | 'yesterday' | '7d' | 'all' = 'today', q = '') {
+    const params = new URLSearchParams({ range });
+    if (q.trim()) params.set('q', q.trim());
+    return this.request<{
+      range: string;
+      summary: {
+        count: number;
+        totalGrossKg: number;
+        totalTareKg: number;
+        totalNetKg: number;
+        totalNetMt: number;
+      };
+      slips: Array<any>;
+    }>(`/mobile/reports?${params.toString()}`);
+  }
+
+  async getMobileAlerts(direction: 'ALL' | 'IN' | 'OUT' = 'ALL') {
+    return this.request<{
+      alerts: Array<{
+        id: string;
+        plantId: string;
+        direction: 'IN' | 'OUT';
+        vehicleRegNo: string;
+        cameraId: string;
+        source: string;
+        weightKg: number | null;
+        slipNumber: string | null;
+        material: string;
+        partyName: string;
+        confidence: number;
+        imageUrl: string;
+        details: string;
+        createdAt: string;
+      }>;
+    }>(`/mobile/alerts?direction=${encodeURIComponent(direction)}`);
+  }
+
+  async sendTestMobileAlert(direction: 'IN' | 'OUT', vehicleRegNo = 'TN15MF2815', weightKg = 31420) {
+    return this.request<{ success: boolean; alert: any }>('/mobile/alerts/test', {
+      method: 'POST',
+      body: JSON.stringify({ direction, vehicleRegNo, weightKg }),
+    });
+  }
+
+  async subscribeMobilePush(payload: { platform?: string; subscription?: any; fcmToken?: string; deviceLabel?: string }) {
+    return this.request<{ success: boolean; id: string }>('/mobile/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async unsubscribeMobilePush() {
+    return this.request<{ success: boolean }>('/mobile/push/subscribe', {
+      method: 'DELETE',
+    });
+  }
 }
 
-export const api = new ApiClient(API_BASE_URL);
+export const api = new ApiClient();
 
 export const apiClient = api;

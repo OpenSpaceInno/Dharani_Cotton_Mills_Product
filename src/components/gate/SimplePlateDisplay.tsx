@@ -1,154 +1,70 @@
-import { useEffect, useState } from "react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Zap, Camera, RefreshCw, ShieldCheck, UserCheck, AlertTriangle } from "lucide-react";
-import { api } from "@/lib/api";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Camera, Car } from "lucide-react";
 
 interface SimplePlateDisplayProps {
   plateNumber: string;
-  confidence: number;
+  confidence?: number;
+  timestamp?: string;
   onManualCapture?: () => void;
   isProcessing?: boolean;
 }
 
-export function SimplePlateDisplay({ plateNumber, confidence, onManualCapture, isProcessing }: SimplePlateDisplayProps) {
-  const [matchedVehicle, setMatchedVehicle] = useState<any>(null);
-  const [isLookingUp, setIsLookingUp] = useState(false);
-
-  useEffect(() => {
-    if (!plateNumber) {
-      setMatchedVehicle(null);
-      return;
-    }
-
-    let active = true;
-    setIsLookingUp(true);
-
-    const cleanPlate = plateNumber.replace(/\s+/g, '');
-    api.getVehicle(cleanPlate)
-      .then((veh) => {
-        if (active) setMatchedVehicle(veh);
-      })
-      .catch(() => {
-        if (active) setMatchedVehicle(null);
-      })
-      .finally(() => {
-        if (active) setIsLookingUp(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [plateNumber]);
-
-  const getConfidenceColor = (conf: number) => {
-    if (conf >= 0.92) return "bg-success text-success-foreground";
-    if (conf >= 0.85) return "bg-warning text-warning-foreground";
-    return "bg-destructive text-destructive-foreground";
-  };
+export function SimplePlateDisplay({ plateNumber, timestamp }: SimplePlateDisplayProps) {
+  const hasPlate = Boolean(plateNumber && plateNumber.trim());
+  const formattedTime = (() => {
+    if (!timestamp) return new Date().toLocaleTimeString();
+    const parsed = new Date(timestamp.includes('T') ? timestamp : timestamp.replace(' ', 'T'));
+    return Number.isNaN(parsed.getTime()) ? timestamp : parsed.toLocaleTimeString();
+  })();
 
   return (
-    <Card className="border-primary/50 shadow-lg">
-      <CardHeader>
+    <Card className="border-primary/40 shadow-md">
+      <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
-          <div>
-            <CardTitle>Vehicle Registration Number</CardTitle>
-            <CardDescription>Detected from live camera feed</CardDescription>
-          </div>
-          <div className="flex items-center gap-2">
-            {plateNumber && confidence > 0 && (
-              <Badge className={getConfidenceColor(confidence)}>
-                {(confidence * 100).toFixed(1)}% Confidence
-              </Badge>
-            )}
-            {onManualCapture && (
-              <Button 
-                size="sm" 
-                onClick={onManualCapture}
-                disabled={isProcessing}
-                className="gap-2"
-              >
-                {isProcessing ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    Detecting...
-                  </>
-                ) : (
-                  <>
-                    <Camera className="h-4 w-4" />
-                    Capture Now
-                  </>
-                )}
-              </Button>
-            )}
-          </div>
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="space-y-2">
-          <Label htmlFor="plateNumber">License Plate Number</Label>
-          <Input
-            id="plateNumber"
-            value={plateNumber || ""}
-            readOnly
-            placeholder="Waiting for detection..."
-            className="font-mono text-2xl font-bold text-center bg-muted"
-          />
-          {plateNumber ? (
-            <p className="text-xs text-muted-foreground flex items-center gap-2">
+          <CardTitle className="text-base font-semibold flex items-center gap-2">
+            <Car className="h-4 w-4 text-primary" />
+            Vehicle Registration Number
+          </CardTitle>
+          {hasPlate && (
+            <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
               <Camera className="h-3 w-3" />
-              Auto-detected from live camera at {new Date().toLocaleTimeString()}
-            </p>
-          ) : (
-            <p className="text-xs text-muted-foreground flex items-center gap-2">
-              <Zap className="h-3 w-3 animate-pulse" />
-              Monitoring camera feed for vehicles... (Click "Capture Now" to test)
-            </p>
+              ANPR Active
+            </span>
           )}
         </div>
-
-        {/* Matched Vehicle from MySQL Database */}
-        {matchedVehicle && (
-          <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-md space-y-2 animate-in fade-in-50 duration-300">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                <ShieldCheck className="h-4 w-4" />
-                Verified Fleet Vehicle: {matchedVehicle.make} {matchedVehicle.model} ({matchedVehicle.registrationNo})
-              </span>
-              <Badge variant="outline" className="border-emerald-500/40 text-emerald-600 dark:text-emerald-400 text-xs uppercase">
-                {matchedVehicle.status}
-              </Badge>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {/* Large Prominent High-Security Number Plate Display */}
+        <div className="flex justify-center">
+          <div className="w-full max-w-2xl bg-amber-50 dark:bg-slate-900 border-4 border-slate-900 dark:border-amber-400/80 rounded-xl px-4 py-5 sm:py-7 text-center shadow-md relative overflow-hidden">
+            {/* IND Plate Emblem Badge */}
+            <div className="absolute top-2 left-3 flex items-center gap-1 text-[11px] font-black text-slate-700 dark:text-slate-300">
+              <span className="h-2.5 w-2.5 rounded-full bg-blue-600 inline-block" />
+              <span>IND</span>
             </div>
-            <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="flex items-center gap-1 font-medium text-foreground">
-                <UserCheck className="h-3.5 w-3.5 text-muted-foreground" />
-                Driver: {matchedVehicle.currentDriver || "Unassigned"}
-              </span>
-              {matchedVehicle.currentDriverPhone && (
-                <span>{matchedVehicle.currentDriverPhone}</span>
+
+            <div className="mt-1">
+              {hasPlate ? (
+                <span className="font-mono text-3xl sm:text-5xl md:text-6xl font-black tracking-widest text-slate-950 dark:text-amber-300 select-all uppercase drop-shadow-xs">
+                  {plateNumber}
+                </span>
+              ) : (
+                <span className="font-mono text-xl sm:text-3xl md:text-4xl font-bold tracking-wider text-muted-foreground/70 uppercase">
+                  waiting for vehicle
+                </span>
               )}
-              <span>Capacity: {matchedVehicle.capacity} {matchedVehicle.capacityUnit}</span>
-              <span>Odometer: {matchedVehicle.odometer?.toLocaleString()} km</span>
             </div>
           </div>
-        )}
+        </div>
 
-        {plateNumber && !matchedVehicle && !isLookingUp && (
-          <div className="p-2.5 bg-muted/60 border rounded-md flex items-center gap-2 text-xs text-muted-foreground">
-            <AlertTriangle className="h-4 w-4 text-warning" />
-            <span>Unregistered / Visitor Vehicle — No fleet record found in database.</span>
-          </div>
-        )}
-
-        {plateNumber && confidence > 0 && confidence < 0.92 && (
-          <div className="p-3 bg-warning/10 border border-warning/30 rounded-md">
-            <p className="text-sm text-warning-foreground">
-              ⚠️ Confidence below 92%. Please verify the plate number manually.
-            </p>
-          </div>
+        {hasPlate ? (
+          <p className="text-xs text-muted-foreground text-center font-mono">
+            Plate captured at {formattedTime}
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground text-center font-mono">
+            No vehicle on weighbridge platform 1 · waiting for vehicle
+          </p>
         )}
       </CardContent>
     </Card>

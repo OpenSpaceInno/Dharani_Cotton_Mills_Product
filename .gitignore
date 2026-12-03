@@ -1,3 +1,10 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+server/.env
+server/.env.*
+
 # Logs
 logs
 *.log
@@ -11,7 +18,17 @@ node_modules
 server/node_modules
 dist
 dist-ssr
+release
 *.local
+
+# Android build & local SDK config
+android/.gradle
+android/build
+android/app/build
+android/capacitor-cordova-android-plugins/build
+android/local.properties
+android/app/src/main/assets/public
+server/temp_sync
 
 # Runtime camera snapshots
 public/snapshots/*.jpg

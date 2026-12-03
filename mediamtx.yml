@@ -431,7 +431,7 @@ pathDefaults:
   # bit-depth and packing are optional.
   rpiCameraMode:
   # frames per second
-  rpiCameraFPS: 30
+  rpiCameraFPS: 3
   # period between IDR frames
   rpiCameraIDRPeriod: 60
   # bitrate
@@ -565,51 +565,40 @@ pathDefaults:
 # for example "~^(test1|test2)$" will match both "test1" and "test2",
 # for example "~^prefix" will match all paths that start with "prefix".
 paths:
-  # Camera 1 - ANPR Camera (192.168.0.101) - Transcoded from H.265 to H.264 for universal browser playback
   cam1:
-    runOnInit: ffmpeg -hide_banner -loglevel error -rtsp_transport tcp -i rtsp://admin:Password@123@192.168.0.101:554/ch1/sub/av_stream -c:v libx264 -preset ultrafast -tune zerolatency -b:v 1500k -an -rtsp_transport tcp -f rtsp rtsp://127.0.0.1:8554/cam1
-    runOnInitRestart: yes
-
-  # Camera 1 Direct RTSP (HEVC fallback)
-  cam1_raw:
-    source: rtsp://admin:Password@123@192.168.0.101:554/ch1/sub/av_stream
-    sourceProtocol: tcp
-    sourceOnDemand: no
-
-  # Camera 2 - IP Camera (192.168.0.99) - native H.264
-  cam2:
-    source: rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101
-    sourceProtocol: tcp
-    sourceOnDemand: no
-
-  # Camera 3 - Exit / Rear Surveillance (192.168.0.99)
-  cam3:
-    source: rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101
-    sourceProtocol: tcp
-    sourceOnDemand: no
-
-  # Alias paths
-  anpr:
-    source: rtsp://127.0.0.1:8554/cam1
-    sourceProtocol: tcp
-    sourceOnDemand: no
-
-  ipcam:
-    source: rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101
-    sourceProtocol: tcp
-    sourceOnDemand: no
-
-  weighbridge:
-    source: rtsp://admin:Password@123@192.168.0.99:554/Streaming/Channels/101
-    sourceProtocol: tcp
-    sourceOnDemand: no
-
-  # Test stream (if needed)
-  test:
-    source: rtsp://wowzaec2demo.streamlock.net/vod/mp4:BigBuckBunny_115k.mp4
+    source: rtsp://admin:Password@123@192.168.10.201:554/ch1/main/av_stream
     sourceProtocol: tcp
     sourceOnDemand: yes
+    sourceOnDemandCloseAfter: 10s
 
-  # Settings under path "all_others" are applied to all paths that
-  # do not match another entry.
+  cam_gate_1:
+    source: rtsp://admin:Password@123@192.168.10.201:554/ch1/main/av_stream
+    sourceProtocol: tcp
+    sourceOnDemand: yes
+    sourceOnDemandCloseAfter: 10s
+
+  cam2:
+    source: rtsp://admin:Password@123@192.168.10.202:554/ch1/main/av_stream
+    sourceProtocol: tcp
+    sourceOnDemand: yes
+    sourceOnDemandCloseAfter: 10s
+
+  cam_scale_1:
+    source: rtsp://admin:Password@123@192.168.10.202:554/ch1/main/av_stream
+    sourceProtocol: tcp
+    sourceOnDemand: yes
+    sourceOnDemandCloseAfter: 10s
+
+  cam3:
+    source: rtsp://admin:Password@123@192.168.10.203:554/ch1/main/av_stream
+    sourceProtocol: tcp
+    sourceOnDemand: yes
+    sourceOnDemandCloseAfter: 10s
+
+  cam_gate_3:
+    source: rtsp://admin:Password@123@192.168.10.203:554/ch1/main/av_stream
+    sourceProtocol: tcp
+    sourceOnDemand: yes
+    sourceOnDemandCloseAfter: 10s
+
   all_others:

@@ -1,0 +1,15 @@
+const config = {
+  appId: 'com.dharani.weighbridge.admin',
+  appName: 'Dharani Admin Mobile',
+  webDir: 'dist',
+  server: {
+    androidScheme: 'http',
+    cleartext: true,
+  },
+  android: {
+    allowMixedContent: true,
+  },
+};
+
+export default config;
+

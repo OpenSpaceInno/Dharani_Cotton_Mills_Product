@@ -1,7 +1,9 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { WeightReading, WeighbridgeSession, WeighSlip, Evidence, PrintOptions } from '@/types/weighbridge';
 import { api } from '@/lib/api';
 import { useCompany } from '@/contexts/CompanyContext';
+import { formatToDDMMYYYY, formatToHHMMSS, getCurrentDateTimeStamp } from '@/utils/dateTimeFormatters';
+import { toast } from '@/hooks/use-toast';
 
 const STORAGE_KEY_SESSIONS = 'rmc_weighbridge_data';
 
@@ -49,6 +51,7 @@ export interface TerminalFormData {
   secondWeight: number | null;
   secondWeightDate: string;
   secondWeightTime: string | null;
+  secondWeightRequired: boolean;
   printDuplicate: boolean;
   printQrCode: boolean;
   printImages: boolean;
@@ -57,7 +60,21 @@ export interface TerminalFormData {
   fatherName?: string;
   deduction?: number;
   vehicleType?: string;
+  quality?: string;
   agent?: string;
+}
+
+export interface SaveSuccessPopupState {
+  isOpen: boolean;
+  title: string;
+  message: string;
+  transactionNo: number;
+  vehicleRegNo: string;
+  status: string;
+  weightLabel: string;
+  isSecondWeight: boolean;
+  slip: WeighSlip | null;
+  autoPrintOnOk: boolean;
 }
 
 const initialForm: TerminalFormData = {
@@ -65,7 +82,7 @@ const initialForm: TerminalFormData = {
   vehicleRegNo: '',
   partyName: '',
   product: '',
-  status: '',
+  status: 'Inward',
   locationName: '',
   cultivatorName: '',
   loadSlipNo: '',
@@ -84,6 +101,7 @@ const initialForm: TerminalFormData = {
   secondWeight: null,
   secondWeightDate: '',
   secondWeightTime: null,
+  secondWeightRequired: true,
   printDuplicate: false,
   printQrCode: false,
   printImages: true,
@@ -91,6 +109,7 @@ const initialForm: TerminalFormData = {
   fatherName: '',
   deduction: 0,
   vehicleType: '',
+  quality: '',
   agent: '',
 };
 
@@ -105,22 +124,7 @@ export const useWeighbridge = () => {
   });
 
   const [formData, setFormData] = useState<TerminalFormData>(initialForm);
-  const [evidenceList, setEvidenceList] = useState<Evidence[]>([
-    {
-      id: 'ev-1',
-      type: 'image',
-      url: 'https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?w=300&auto=format&fit=crop&q=60',
-      angle: 'front',
-      timestamp: new Date().toISOString(),
-    },
-    {
-      id: 'ev-2',
-      type: 'image',
-      url: 'https://images.unsplash.com/photo-1601584115197-04ecc0da31d7?w=300&auto=format&fit=crop&q=60',
-      angle: 'side',
-      timestamp: new Date().toISOString(),
-    },
-  ]);
+  const [evidenceList, setEvidenceList] = useState<Evidence[]>([]);
 
   const [sessions, setSessions] = useState<WeighbridgeSession[]>(() => {
     try {
@@ -150,7 +154,16 @@ export const useWeighbridge = () => {
     return [];
   });
   const [activeSlip, setActiveSlip] = useState<WeighSlip | null>(null);
+  const [autoPrintSlip, setAutoPrintSlip] = useState(false);
+  const [saveSuccessPopup, setSaveSuccessPopup] = useState<SaveSuccessPopupState | null>(null);
+  const [loadedPendingTxNo, setLoadedPendingTxNo] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [savedParties, setSavedParties] = useState<any[]>([]);
+  const autoSyncedPlateRef = useRef<string>('');
+  const formDataRef = useRef(formData);
+  formDataRef.current = formData;
+  const loadedPendingTxNoRef = useRef(loadedPendingTxNo);
+  loadedPendingTxNoRef.current = loadedPendingTxNo;
 
   // Gate Monitor Auto-Fetch & Real-Time Sync State
   const [latestGateVehicle, setLatestGateVehicle] = useState<{
@@ -180,35 +193,48 @@ export const useWeighbridge = () => {
 
   // Load a vehicle from Today Pending Vehicles drawer
   const loadPendingVehicle = useCallback((session: WeighbridgeSession) => {
-    setFormData((prev) => ({
-      ...prev,
-      transactionNo: session.transactionNo || prev.transactionNo,
-      vehicleRegNo: session.vehicleRegNo,
-      partyName: session.partyName || prev.partyName,
-      product: session.product || session.material || prev.product,
-      firmName: session.firmName || prev.firmName,
-      locationName: session.locationName || (session as any).location_name || prev.locationName,
-      cultivatorName: session.cultivatorName || (session as any).cultivator_name || prev.cultivatorName,
-      loadSlipNo: session.loadSlipNo || (session as any).load_slip_no || prev.loadSlipNo,
-      bagsBales: session.bagsBales || prev.bagsBales,
+    const { dateStr, timeStr } = getCurrentDateTimeStamp();
+    const isOutward = String(session.status || '').toLowerCase().includes('outward');
+    const resolvedFirstWt = session.firstWeight ?? (isOutward ? session.tareWeight : session.grossWeight) ?? session.grossWeight ?? session.tareWeight ?? null;
+    const hasValidSecondWt = session.secondWeight !== null && session.secondWeight !== undefined && Number(session.secondWeight) > 0;
+
+    setLoadedPendingTxNo(Number(session.transactionNo) || null);
+    setFormData(() => ({
+      ...initialForm,
+      transactionNo: session.transactionNo || 1,
+      vehicleRegNo: session.vehicleRegNo || '',
+      partyName: session.partyName || '',
+      product: session.product || session.material || '',
+      firmName: session.firmName || '',
+      locationName: session.locationName || (session as any).location_name || '',
+      cultivatorName: session.cultivatorName || (session as any).cultivator_name || '',
+      loadSlipNo: session.loadSlipNo || (session as any).load_slip_no || '',
+      bagsBales: session.bagsBales || '',
       fatherName: session.fatherName || (session as any).father_name || '',
-      mobileNo: session.mobileNo || (session as any).mobile_no || prev.mobileNo,
-      firstWeight: session.firstWeight ?? session.tareWeight ?? null,
-      firstWeightTime: session.firstWeightTime || session.timestamp || null,
-      firstWeightDate: (session as any).firstWeightDate || (session as any).first_weight_date || prev.firstWeightDate,
-      secondWeight: null,
-      secondWeightTime: null,
-      status: 'Inward',
-      rate: session.rate ?? prev.rate,
-      moisture: session.moisture ?? prev.moisture,
-      deduction: session.deduction ?? prev.deduction,
-      charges: session.charges ?? prev.charges,
-      vehicleType: session.vehicleType || prev.vehicleType,
-      agent: session.agent || prev.agent,
-      village: session.village || prev.village,
-      chessNo: session.chessNo || prev.chessNo,
-      chessAmount: session.chessAmount ?? prev.chessAmount,
-      chessName: session.chessName || prev.chessName,
+      mobileNo: session.mobileNo || (session as any).mobile_no || '',
+      firstWeight: resolvedFirstWt,
+      firstWeightDate: formatToDDMMYYYY((session as any).firstWeightDate || (session as any).first_weight_date || session.firstWeightTime || session.timestamp),
+      firstWeightTime: formatToHHMMSS(session.firstWeightTime || session.timestamp),
+      secondWeight: hasValidSecondWt ? Number(session.secondWeight) : null,
+      secondWeightDate: hasValidSecondWt
+        ? formatToDDMMYYYY((session as any).secondWeightDate || (session as any).second_weight_date || session.secondWeightTime)
+        : dateStr,
+      secondWeightTime: hasValidSecondWt
+        ? formatToHHMMSS(session.secondWeightTime)
+        : timeStr,
+      secondWeightRequired: true,
+      status: session.status && session.status !== 'completed' ? session.status : (isOutward ? 'Outward' : 'Inward'),
+      rate: session.rate ?? 0,
+      moisture: session.moisture ?? 0,
+      deduction: session.deduction ?? 0,
+      charges: session.charges ?? 0,
+      vehicleType: session.vehicleType || (session as any).vehicle_type || '',
+      quality: session.quality || (session as any).quality || '',
+      agent: session.agent || '',
+      village: session.village || '',
+      chessNo: session.chessNo || '',
+      chessAmount: session.chessAmount ?? 0,
+      chessName: session.chessName || '',
     }));
     if (session.evidence && Array.isArray(session.evidence) && session.evidence.length > 0) {
       setEvidenceList(session.evidence);
@@ -217,34 +243,43 @@ export const useWeighbridge = () => {
 
   // Load a full session (from database or sessions archive)
   const loadFullSession = useCallback((session: WeighbridgeSession) => {
-    setFormData((prev) => ({
-      ...prev,
-      transactionNo: session.transactionNo || prev.transactionNo,
-      vehicleRegNo: session.vehicleRegNo,
-      partyName: session.partyName || prev.partyName,
-      product: session.product || session.material || prev.product,
-      firmName: session.firmName || prev.firmName,
-      locationName: session.locationName || (session as any).location_name || prev.locationName,
-      cultivatorName: session.cultivatorName || (session as any).cultivator_name || prev.cultivatorName,
-      loadSlipNo: session.loadSlipNo || (session as any).load_slip_no || prev.loadSlipNo,
-      bagsBales: session.bagsBales || prev.bagsBales,
+    setLoadedPendingTxNo(null);
+    const hasFirst = session.firstWeight !== null && session.firstWeight !== undefined;
+    const hasSecond = session.secondWeight !== null && session.secondWeight !== undefined && Number(session.secondWeight) > 0;
+    const resolvedSecond = hasSecond ? Number(session.secondWeight) : (hasFirst ? null : (session.grossWeight ?? null));
+    const isDone = String(session.status || '').toLowerCase() === 'completed' || (hasFirst && resolvedSecond !== null && Number(resolvedSecond) > 0);
+
+    setFormData(() => ({
+      ...initialForm,
+      transactionNo: session.transactionNo || 1,
+      vehicleRegNo: session.vehicleRegNo || '',
+      partyName: session.partyName || '',
+      product: session.product || session.material || '',
+      firmName: session.firmName || '',
+      locationName: session.locationName || (session as any).location_name || '',
+      cultivatorName: session.cultivatorName || (session as any).cultivator_name || '',
+      loadSlipNo: session.loadSlipNo || (session as any).load_slip_no || '',
+      bagsBales: session.bagsBales || '',
       fatherName: session.fatherName || (session as any).father_name || '',
-      mobileNo: session.mobileNo || (session as any).mobile_no || prev.mobileNo,
-      status: session.status || (session.secondWeight ? 'completed' : 'pending_2nd_weight'),
+      mobileNo: session.mobileNo || (session as any).mobile_no || '',
+      status: isDone ? 'completed' : (session.status || 'Inward'),
       firstWeight: session.firstWeight ?? session.tareWeight ?? null,
-      firstWeightTime: session.firstWeightTime || session.timestamp || null,
-      secondWeight: session.secondWeight ?? session.grossWeight ?? null,
-      secondWeightTime: session.secondWeightTime || null,
-      rate: session.rate ?? prev.rate,
-      moisture: session.moisture ?? prev.moisture,
-      deduction: session.deduction ?? prev.deduction,
-      charges: session.charges ?? prev.charges,
-      vehicleType: session.vehicleType || prev.vehicleType,
-      agent: session.agent || prev.agent,
-      village: session.village || prev.village,
-      chessNo: session.chessNo || prev.chessNo,
-      chessAmount: session.chessAmount ?? prev.chessAmount,
-      chessName: session.chessName || prev.chessName,
+      firstWeightDate: formatToDDMMYYYY((session as any).firstWeightDate || (session as any).first_weight_date || session.firstWeightTime || session.timestamp),
+      firstWeightTime: formatToHHMMSS(session.firstWeightTime || session.timestamp),
+      secondWeight: resolvedSecond,
+      secondWeightDate: (resolvedSecond !== null && resolvedSecond !== undefined) ? formatToDDMMYYYY((session as any).secondWeightDate || (session as any).second_weight_date || session.secondWeightTime) : '',
+      secondWeightTime: (resolvedSecond !== null && resolvedSecond !== undefined) ? formatToHHMMSS(session.secondWeightTime) : null,
+      rate: session.rate ?? 0,
+      moisture: session.moisture ?? 0,
+      deduction: session.deduction ?? 0,
+      charges: session.charges ?? 0,
+      vehicleType: session.vehicleType || (session as any).vehicle_type || '',
+      quality: session.quality || (session as any).quality || '',
+      agent: session.agent || '',
+      village: session.village || '',
+      chessNo: session.chessNo || '',
+      chessAmount: session.chessAmount ?? 0,
+      chessName: session.chessName || '',
     }));
     if (session.evidence && Array.isArray(session.evidence) && session.evidence.length > 0) {
       setEvidenceList(session.evidence);
@@ -283,20 +318,50 @@ export const useWeighbridge = () => {
     return null;
   }, [pendingVehicles, sessions, loadPendingVehicle]);
 
-  // Function to apply a gate vehicle to form (links pending vehicle if one exists)
-  const applyGateVehicle = useCallback((veh: { vehicleRegNo: string; matchedVehicle?: any }) => {
+  // Function to apply a gate vehicle to form (links pending vehicle if one exists) & sets Gate Evidence Snapshot
+  const applyGateVehicle = useCallback((veh: { vehicleRegNo: string; matchedVehicle?: any; imageUrl?: string; evidenceImageUrl?: string; fileName?: string }) => {
     if (!veh || !veh.vehicleRegNo) return;
     const cleanReg = veh.vehicleRegNo.trim().toUpperCase();
+
+    // 1. Show Gate Monitor vehicle snapshot as "Vehicle Evidence" snapshot (Slot 0 / angle: 'front')
+    const evUrl = veh.imageUrl || veh.evidenceImageUrl || (veh.fileName ? `/snapshots/${veh.fileName}` : '');
+    if (evUrl) {
+      setEvidenceList((prev) => {
+        const others = prev.filter(e => e.id !== 'gate-evidence-slot');
+        const gateEvItem: Evidence = {
+          id: 'gate-evidence-slot',
+          type: 'image',
+          url: evUrl,
+          angle: 'front', // Corresponds to Slot 0: "Vehicle Evidence"
+          timestamp: new Date().toISOString(),
+        };
+        return [gateEvItem, ...others.slice(0, 2)];
+      });
+    }
+
     const pendingMatch = pendingVehicles.find(
       (p) => p.vehicleRegNo && p.vehicleRegNo.trim().toUpperCase() === cleanReg
     );
     if (pendingMatch) {
       loadPendingVehicle(pendingMatch);
+      if (evUrl) {
+        setEvidenceList((prev) => {
+          const others = prev.filter(e => e.id !== 'gate-evidence-slot');
+          return [{
+            id: 'gate-evidence-slot',
+            type: 'image',
+            url: evUrl,
+            angle: 'front',
+            timestamp: new Date().toISOString(),
+          }, ...others.slice(0, 2)];
+        });
+      }
       return;
     }
+
     setFormData((prev) => ({
       ...prev,
-      vehicleRegNo: veh.vehicleRegNo,
+      vehicleRegNo: cleanReg,
       partyName: prev.partyName || veh.matchedVehicle?.partyName || '',
       product: prev.product || veh.matchedVehicle?.product || '',
       agent: prev.agent || veh.matchedVehicle?.driverName || '',
@@ -304,11 +369,17 @@ export const useWeighbridge = () => {
     }));
   }, [pendingVehicles, loadPendingVehicle]);
 
-  // Manually fetch and apply latest gate vehicle
+  // Manually fetch and apply active weighbridge platform vehicle
   const fetchAndApplyGateVehicle = useCallback(async () => {
     try {
-      const res = await api.getLatestGateVehicle();
-      if (res && res.success && res.vehicleRegNo) {
+      let res = await api.getLatestGateVehicle().catch(() => null);
+      if (res && res.vehicleOnPlatform === false) {
+        setLatestGateVehicle(null);
+        return null;
+      }
+
+      if (res && res.success && res.vehicleRegNo && res.vehicleOnPlatform !== false) {
+        autoSyncedPlateRef.current = res.vehicleRegNo.trim().toUpperCase();
         setLatestGateVehicle(res as any);
         applyGateVehicle(res);
         return res;
@@ -319,9 +390,11 @@ export const useWeighbridge = () => {
     return null;
   }, [applyGateVehicle]);
 
-  // Synchronize with Gate Monitor module (polling + real-time events)
+  // Synchronize with Gate Monitor Platform 1 Camera & active weighbridge occupancy
   useEffect(() => {
     let active = true;
+
+    const isMock = (plate: string) => ['KA05AB1234', 'MH02CD5678', 'DL01EF9012', 'TN09GH3456', 'GJ06IJ7890', 'MH12AB1234'].includes((plate || '').replace(/\s+/g, '').toUpperCase());
 
     const syncGate = async () => {
       try {
@@ -336,24 +409,39 @@ export const useWeighbridge = () => {
           setRecentGateVehicles(recentRes.vehicles);
         }
 
-        const isMock = (plate: string) => ['KA05AB1234', 'MH02CD5678', 'DL01EF9012', 'TN09GH3456', 'GJ06IJ7890', 'MH12AB1234'].includes((plate || '').replace(/\s+/g, '').toUpperCase());
+        const currForm = formDataRef.current;
+        const currVeh = (currForm.vehicleRegNo || '').trim().toUpperCase();
+        const isLockedRecord =
+          currForm.status === 'completed' ||
+          (currForm.firstWeight !== null && currForm.secondWeight !== null && Number(currForm.secondWeight) > 0);
 
-        if (latestRes && latestRes.success && latestRes.vehicleRegNo && !isMock(latestRes.vehicleRegNo)) {
+        if (latestRes && latestRes.success && latestRes.vehicleRegNo && latestRes.vehicleOnPlatform !== false && !isMock(latestRes.vehicleRegNo)) {
+          const incomingPlate = latestRes.vehicleRegNo.trim().toUpperCase();
           setLatestGateVehicle(latestRes as any);
 
-          if (autoSyncGateVehicle) {
-            setFormData((prev) => {
-              if (!prev.vehicleRegNo) {
-                return {
-                  ...prev,
-                  vehicleRegNo: latestRes.vehicleRegNo!,
-                  partyName: prev.partyName || latestRes.matchedVehicle?.partyName || '',
-                  product: prev.product || latestRes.matchedVehicle?.product || '',
-                  agent: prev.agent || latestRes.matchedVehicle?.driverName || '',
-                };
-              }
-              return prev;
-            });
+          if (!isLockedRecord && (autoSyncGateVehicle || !currVeh || currVeh === autoSyncedPlateRef.current)) {
+            if (currVeh !== incomingPlate) {
+              autoSyncedPlateRef.current = incomingPlate;
+              applyGateVehicle(latestRes as any);
+            } else {
+              autoSyncedPlateRef.current = incomingPlate;
+            }
+          }
+        } else if (!latestRes || !latestRes.success || latestRes.vehicleOnPlatform === false) {
+          setLatestGateVehicle(null);
+          if (
+            autoSyncedPlateRef.current &&
+            currVeh === autoSyncedPlateRef.current &&
+            currForm.firstWeight === null &&
+            currForm.secondWeight === null &&
+            !loadedPendingTxNoRef.current &&
+            !isLockedRecord
+          ) {
+            autoSyncedPlateRef.current = '';
+            setFormData((prev) => ({
+              ...prev,
+              vehicleRegNo: '',
+            }));
           }
         }
       } catch (err) {
@@ -362,7 +450,7 @@ export const useWeighbridge = () => {
     };
 
     syncGate();
-    const timer = setInterval(syncGate, 3000);
+    const timer = setInterval(syncGate, 2000);
 
     let channel: BroadcastChannel | null = null;
     try {
@@ -370,35 +458,36 @@ export const useWeighbridge = () => {
       channel.onmessage = (e) => {
         if (e.data?.type === 'GATE_VEHICLE_CLEARED') {
           setLatestGateVehicle(null);
+          const currForm = formDataRef.current;
+          const currVeh = (currForm.vehicleRegNo || '').trim().toUpperCase();
+          const isLocked =
+            currForm.status === 'completed' ||
+            (currForm.firstWeight !== null && currForm.secondWeight !== null && Number(currForm.secondWeight) > 0);
+          if (
+            autoSyncedPlateRef.current &&
+            currVeh === autoSyncedPlateRef.current &&
+            currForm.firstWeight === null &&
+            currForm.secondWeight === null &&
+            !loadedPendingTxNoRef.current &&
+            !isLocked
+          ) {
+            autoSyncedPlateRef.current = '';
+            setFormData((prev) => ({
+              ...prev,
+              vehicleRegNo: '',
+            }));
+          }
           return;
         }
         if (e.data && e.data.vehicleRegNo && !isMock(e.data.vehicleRegNo)) {
-          const vehData = {
-            vehicleRegNo: e.data.vehicleRegNo,
-            confidence: e.data.confidence,
-            source: 'Gate Monitor Real-Time Broadcast',
-            timestamp: e.data.timestamp
-          };
-          setLatestGateVehicle(vehData);
-          if (autoSyncGateVehicle) {
-            applyGateVehicle(vehData);
-          }
+          syncGate();
         }
       };
     } catch (e) {}
 
     const handleCustomEvent = (e: any) => {
       if (e.detail && e.detail.vehicleRegNo && !isMock(e.detail.vehicleRegNo)) {
-        const vehData = {
-          vehicleRegNo: e.detail.vehicleRegNo,
-          confidence: e.detail.confidence,
-          source: 'Gate Monitor ANPR Event',
-          timestamp: new Date().toISOString()
-        };
-        setLatestGateVehicle(vehData);
-        if (autoSyncGateVehicle) {
-          applyGateVehicle(vehData);
-        }
+        syncGate();
       }
     };
     window.addEventListener('rmc_gate_vehicle_detected', handleCustomEvent);
@@ -411,14 +500,15 @@ export const useWeighbridge = () => {
     };
   }, [autoSyncGateVehicle, applyGateVehicle]);
 
-  // Load next transaction number and pending vehicles from MySQL
+  // Load next transaction number, pending vehicles, and saved parties from MySQL
   const refreshTerminalData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [txRes, pendingRes, sessionsRes] = await Promise.all([
+      const [txRes, pendingRes, sessionsRes, partiesRes] = await Promise.all([
         api.getNextTransactionNo().catch(() => ({ nextTransactionNo: 1 })),
         api.getPendingVehicles().catch(() => []),
         api.getWeighbridgeSessions().catch(() => []),
+        api.getSavedParties().catch(() => []),
       ]);
 
       if (txRes && txRes.nextTransactionNo) {
@@ -441,6 +531,35 @@ export const useWeighbridge = () => {
           localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(sessionsRes));
         } catch (e) {}
       }
+
+      if (Array.isArray(partiesRes) && partiesRes.length > 0) {
+        setSavedParties(partiesRes);
+      } else if (Array.isArray(sessionsRes)) {
+        // Fallback: extract distinct parties from sessions
+        const partyMap = new Map<string, any>();
+        sessionsRes.forEach((s: any) => {
+          const pName = (s.partyName || s.party_name || '').trim();
+          if (pName && !partyMap.has(pName.toLowerCase())) {
+            partyMap.set(pName.toLowerCase(), {
+              partyName: pName,
+              locationName: s.locationName || s.location_name || '',
+              cultivatorName: s.cultivatorName || s.cultivator_name || '',
+              village: s.village || '',
+              mobileNo: s.mobileNo || s.mobile_no || '',
+              product: s.product || s.material || '',
+              bagsBales: s.bagsBales || s.bags_bales || '',
+              rate: s.rate || 0,
+              chessName: s.chessName || s.chess_name || '',
+              chessNo: s.chessNo || s.chess_no || '',
+              chessAmount: s.chessAmount || s.chess_amount || 0,
+              charges: s.charges || 0,
+              fatherName: s.fatherName || s.father_name || '',
+              status: s.status || 'Inward',
+            });
+          }
+        });
+        setSavedParties(Array.from(partyMap.values()));
+      }
     } catch (err) {
       console.warn('Error fetching terminal data:', err);
     } finally {
@@ -454,6 +573,43 @@ export const useWeighbridge = () => {
 
   // Live Scale Telemetry: default is strictly 0 (displaying 00000).
   // Polls third-party scale software API/file/TCP monitor every 600ms.
+  const isManualOverrideRef = useRef<boolean>(false);
+
+  const setManualWeight = useCallback((weight: number) => {
+    const cleanWeight = Math.max(0, weight);
+    isManualOverrideRef.current = true;
+    setCurrentWeight({
+      timestamp: new Date().toISOString(),
+      weight: cleanWeight,
+      weightQtl: Number((cleanWeight / 100).toFixed(2)),
+      unit: 'kg',
+      stable: true,
+      zero: cleanWeight === 0,
+      connected: true,
+      serialPort: 'MANUAL',
+      source: 'admin_manual',
+      deviceCode: 'MANUAL',
+    });
+    api.pushThirdPartyWeight({ weight: cleanWeight, stable: true, source: 'admin_manual' }).catch(() => {});
+  }, []);
+
+  const clearManualWeight = useCallback(() => {
+    isManualOverrideRef.current = false;
+    setCurrentWeight({
+      timestamp: new Date().toISOString(),
+      weight: 0,
+      weightQtl: 0,
+      unit: 'kg',
+      stable: true,
+      zero: true,
+      connected: false,
+      serialPort: 'COM2',
+      source: 'ventek_serial',
+      deviceCode: 'VMS',
+    });
+    api.zeroScale().catch(() => {});
+  }, []);
+
   useEffect(() => {
     let active = true;
 
@@ -461,6 +617,8 @@ export const useWeighbridge = () => {
       try {
         const reading = await api.getLiveScaleWeight();
         if (active && reading && typeof reading.weight === 'number') {
+          // If admin has set manual override, retain admin manual weight
+          if (isManualOverrideRef.current) return;
           setCurrentWeight({
             timestamp: reading.timestamp || new Date().toISOString(),
             weight: reading.weight,
@@ -488,9 +646,11 @@ export const useWeighbridge = () => {
   }, []);
 
   const zeroScale = useCallback(async () => {
+    isManualOverrideRef.current = false;
     setCurrentWeight({
       timestamp: new Date().toISOString(),
       weight: 0,
+      weightQtl: 0,
       unit: 'kg',
       stable: true,
       zero: true,
@@ -500,10 +660,102 @@ export const useWeighbridge = () => {
     } catch (e) {}
   }, []);
 
+  // Auto-populate saved party profile details from database
+  const applyPartyDetails = useCallback((partyNameOrObj: string | any): boolean => {
+    if (!partyNameOrObj) return false;
+    const name = typeof partyNameOrObj === 'string' ? partyNameOrObj.trim() : (partyNameOrObj.partyName || partyNameOrObj.party_name || '').trim();
+    if (!name) return false;
+
+    const clean = name.toLowerCase();
+
+    // 1. Check in savedParties state
+    let matched: any = savedParties.find(
+      (p) => (p.partyName || p.party_name || '').trim().toLowerCase() === clean
+    );
+
+    // 2. Check in sessions state
+    if (!matched) {
+      matched = sessions.find(
+        (s) => (s.partyName || '').trim().toLowerCase() === clean
+      );
+    }
+
+    if (matched) {
+      setFormData((prev) => ({
+        ...prev,
+        partyName: matched.partyName || matched.party_name || name,
+        cultivatorName: matched.cultivatorName || matched.cultivator_name || prev.cultivatorName,
+        locationName: matched.locationName || matched.location_name || prev.locationName,
+        village: matched.village || prev.village,
+        mobileNo: matched.mobileNo || matched.mobile_no || prev.mobileNo,
+        product: matched.product || matched.material || prev.product,
+        rate: matched.rate !== undefined && matched.rate !== null && Number(matched.rate) > 0 ? Number(matched.rate) : prev.rate,
+        charges: matched.charges !== undefined && matched.charges !== null && Number(matched.charges) > 0 ? Number(matched.charges) : prev.charges,
+        chessNo: matched.chessNo || matched.chess_no || prev.chessNo,
+        chessName: matched.chessName || matched.chess_name || prev.chessName,
+        chessAmount: matched.chessAmount !== undefined && matched.chessAmount !== null && Number(matched.chessAmount) > 0 ? Number(matched.chessAmount) : prev.chessAmount,
+        bagsBales: matched.bagsBales || matched.bags_bales || prev.bagsBales,
+        fatherName: matched.fatherName || matched.father_name || prev.fatherName,
+        status: prev.status || matched.status || 'Inward',
+      }));
+      return true;
+    }
+
+    // 3. Fallback: query API asynchronously
+    api.getPartyDetails(name).then((res) => {
+      const party = res?.party || (res && !(res as any).success ? res : null);
+      if (party && (party.partyName || party.party_name)) {
+        setFormData((prev) => ({
+          ...prev,
+          partyName: party.partyName || party.party_name || name,
+          cultivatorName: party.cultivatorName || party.cultivator_name || prev.cultivatorName,
+          locationName: party.locationName || party.location_name || prev.locationName,
+          village: party.village || prev.village,
+          mobileNo: party.mobileNo || party.mobile_no || prev.mobileNo,
+          product: party.product || party.material || prev.product,
+          quality: party.quality || prev.quality,
+          rate: party.rate !== undefined && party.rate !== null && Number(party.rate) > 0 ? Number(party.rate) : prev.rate,
+          charges: party.charges !== undefined && party.charges !== null && Number(party.charges) > 0 ? Number(party.charges) : prev.charges,
+          chessNo: party.chessNo || party.chess_no || prev.chessNo,
+          chessName: party.chessName || party.chess_name || prev.chessName,
+          chessAmount: party.chessAmount !== undefined && party.chessAmount !== null && Number(party.chessAmount) > 0 ? Number(party.chessAmount) : prev.chessAmount,
+          bagsBales: party.bagsBales || party.bags_bales || prev.bagsBales,
+          fatherName: party.fatherName || party.father_name || prev.fatherName,
+          status: prev.status || party.status || 'Inward',
+        }));
+      }
+    }).catch(() => {});
+
+    return false;
+  }, [savedParties, sessions]);
+
   // Form field updater helper
   const updateFormField = useCallback(<K extends keyof TerminalFormData>(field: K, value: TerminalFormData[K]) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-  }, []);
+    if (field === 'vehicleRegNo') {
+      autoSyncedPlateRef.current = '';
+    }
+    setFormData((prev) => {
+      if (field === 'status') {
+        const { dateStr, timeStr } = getCurrentDateTimeStamp();
+        if (prev.firstWeight === null) {
+          return {
+            ...prev,
+            status: String(value),
+            firstWeightDate: prev.firstWeightDate || dateStr,
+            firstWeightTime: prev.firstWeightTime || timeStr,
+          };
+        } else {
+          return {
+            ...prev,
+            status: String(value),
+            secondWeightDate: prev.secondWeightDate || dateStr,
+            secondWeightTime: prev.secondWeightTime || timeStr,
+          };
+        }
+      }
+      return { ...prev, [field]: value };
+    });
+  }, [currentWeight.weight]);
 
   // Automated Commercial Calculations
   const calculations = useMemo(() => {
@@ -584,7 +836,7 @@ export const useWeighbridge = () => {
       vehicleRegNo: '',
       partyName: '',
       product: '',
-      status: '',
+      status: 'Inward',
       locationName: '',
       cultivatorName: '',
       loadSlipNo: '',
@@ -606,11 +858,14 @@ export const useWeighbridge = () => {
       fatherName: '',
       deduction: 0,
       vehicleType: '',
+      quality: '',
       agent: '',
     });
 
     setEvidenceList([]);
     setActiveSlip(null);
+    setLoadedPendingTxNo(null);
+    autoSyncedPlateRef.current = '';
     return targetTx;
   }, [formData.transactionNo, formData.firstWeight, formData.secondWeight, sessions, pendingVehicles]);
 
@@ -659,248 +914,140 @@ export const useWeighbridge = () => {
 
   const safeFormatDateString = (dateVal?: string | null, timeVal?: string | null): string => {
     if (dateVal && dateVal.trim() && dateVal !== '-') {
-      return dateVal.trim();
+      return formatToDDMMYYYY(dateVal);
     }
     if (timeVal) {
-      if (/^\d{4}-\d{2}-\d{2}/.test(timeVal)) {
-        return timeVal.split('T')[0];
-      }
-      if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}/.test(timeVal)) {
-        return timeVal.split(' ')[0];
-      }
-      try {
-        const d = new Date(timeVal);
-        if (!isNaN(d.getTime())) {
-          const pad = (n: number) => String(n).padStart(2, '0');
-          return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
-        }
-      } catch (e) {}
+      return formatToDDMMYYYY(timeVal);
     }
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
+    const { dateStr } = getCurrentDateTimeStamp();
+    return dateStr;
   };
 
   const safeFormatTimeString = (timeVal?: string | null): string => {
     if (!timeVal || timeVal === '-') return '';
-    if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(timeVal.trim())) {
-      return timeVal.trim();
-    }
-    try {
-      const d = new Date(timeVal);
-      if (!isNaN(d.getTime())) {
-        const pad = (n: number) => String(n).padStart(2, '0');
-        return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-      }
-    } catch (e) {}
-    return timeVal;
+    return formatToHHMMSS(timeVal);
   };
 
-  // F3: Get Weight (Primary Action - Latches current scale weight & Auto-Registers Pending Vehicles)
+  // Check whether current form displays a completed record (both weights captured & saved -> locked read-only)
+  const isCompletedRecord = useMemo(() => {
+    if (loadedPendingTxNo !== null && loadedPendingTxNo === formData.transactionNo) {
+      return false;
+    }
+    const statusLower = String(formData.status || '').toLowerCase();
+    if (statusLower === 'completed') return true;
+    const hasBothWeights =
+      formData.firstWeight !== null &&
+      Number(formData.firstWeight) > 0 &&
+      formData.secondWeight !== null &&
+      Number(formData.secondWeight) > 0;
+    if (hasBothWeights) {
+      return sessions.some(
+        (s) =>
+          Number(s.transactionNo) === Number(formData.transactionNo) &&
+          s.firstWeight !== null &&
+          Number(s.firstWeight) > 0 &&
+          s.secondWeight !== null &&
+          Number(s.secondWeight) > 0
+      );
+    }
+    return false;
+  }, [formData.status, formData.transactionNo, formData.firstWeight, formData.secondWeight, loadedPendingTxNo, sessions]);
+
+  // F3: Get Weight (Primary Action - Latches current scale weight)
   const handleGetWeight = useCallback(async () => {
+    if (isCompletedRecord) {
+      toast({
+        title: 'Record Locked',
+        description: 'Both weighments are already completed for this transaction. Editing is disabled.',
+        variant: 'destructive',
+      });
+      return null;
+    }
     const weightToLatch = currentWeight.weight;
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const dateStr = `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
-    const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    const { dateStr, timeStr } = getCurrentDateTimeStamp();
 
     const cleanVeh = (formData.vehicleRegNo || '').replace(/[\s\-_]/g, '').toUpperCase();
     
-    // Look for pending vehicle:
-    // 1. From pendingVehicles state
-    let pendingMatch: WeighbridgeSession | null = cleanVeh
-      ? pendingVehicles.find((p) => (p.vehicleRegNo || '').replace(/[\s\-_]/g, '').toUpperCase() === cleanVeh) || null
-      : null;
-
-    // 2. From sessions list
-    if (!pendingMatch && cleanVeh) {
-      pendingMatch = sessions.find(
-        (s) => (s.vehicleRegNo || '').replace(/[\s\-_]/g, '').toUpperCase() === cleanVeh &&
-               (s.firstWeight !== null || s.tareWeight !== null) &&
-               (!s.secondWeight || s.status === 'pending_2nd_weight')
-      ) || null;
+    // Check if this vehicle is currently loaded from pending vehicles for 2nd weight
+    let pendingMatch: WeighbridgeSession | null = null;
+    if (loadedPendingTxNo !== null) {
+      pendingMatch = pendingVehicles.find((p) => Number(p.transactionNo) === Number(loadedPendingTxNo)) || null;
+    } else if (cleanVeh) {
+      pendingMatch = pendingVehicles.find((p) => (p.vehicleRegNo || '').replace(/[\s\-_]/g, '').toUpperCase() === cleanVeh && Number(p.transactionNo) === Number(formData.transactionNo)) || null;
     }
 
-    // 3. From backend MySQL database
-    if (!pendingMatch && cleanVeh) {
-      try {
-        const dbRes = await api.getPendingVehicleByNo(cleanVeh);
-        if (dbRes && dbRes.success && dbRes.session) {
-          pendingMatch = dbRes.session;
-        }
-      } catch (e) {}
-    }
-
-    const isSecondWeight = formData.firstWeight !== null || (pendingMatch !== null && (pendingMatch.firstWeight !== null || pendingMatch.tareWeight !== null));
+    const isSecondWeight = (loadedPendingTxNo !== null && loadedPendingTxNo === formData.transactionNo) ||
+      (pendingMatch !== null && Number(pendingMatch.transactionNo) === Number(formData.transactionNo) && (pendingMatch.firstWeight !== null || pendingMatch.tareWeight !== null || pendingMatch.grossWeight !== null));
 
     if (isSecondWeight) {
       const resolved1stWeight = formData.firstWeight !== null
         ? formData.firstWeight
-        : (pendingMatch?.firstWeight ?? pendingMatch?.tareWeight ?? 0);
+        : (pendingMatch?.firstWeight ?? pendingMatch?.tareWeight ?? pendingMatch?.grossWeight ?? 0);
       const resolved1stDate = formData.firstWeightDate || (pendingMatch as any)?.firstWeightDate || dateStr;
       const resolved1stTime = formData.firstWeightTime || pendingMatch?.firstWeightTime || timeStr;
 
       const updatedForm: TerminalFormData = {
         ...formData,
-        transactionNo: formData.transactionNo || pendingMatch?.transactionNo || formData.transactionNo,
-        vehicleRegNo: formData.vehicleRegNo || pendingMatch?.vehicleRegNo || '',
-        partyName: formData.partyName || pendingMatch?.partyName || '',
-        product: formData.product || pendingMatch?.product || pendingMatch?.material || '',
-        locationName: formData.locationName || pendingMatch?.locationName || (pendingMatch as any)?.location_name || '',
-        cultivatorName: formData.cultivatorName || pendingMatch?.cultivatorName || (pendingMatch as any)?.cultivator_name || '',
-        loadSlipNo: formData.loadSlipNo || pendingMatch?.loadSlipNo || (pendingMatch as any)?.load_slip_no || '',
-        bagsBales: formData.bagsBales || pendingMatch?.bagsBales || '',
-        charges: formData.charges || pendingMatch?.charges || 0,
-        rate: formData.rate || pendingMatch?.rate || 0,
-        moisture: formData.moisture !== undefined && formData.moisture !== null ? formData.moisture : (pendingMatch?.moisture ?? 0),
-        chessNo: formData.chessNo || pendingMatch?.chessNo || '',
-        chessName: formData.chessName || pendingMatch?.chessName || '',
-        chessAmount: formData.chessAmount || pendingMatch?.chessAmount || 0,
-        village: formData.village || pendingMatch?.village || '',
-        mobileNo: formData.mobileNo || pendingMatch?.mobileNo || '',
         firstWeight: resolved1stWeight,
         firstWeightDate: resolved1stDate,
         firstWeightTime: resolved1stTime,
         secondWeight: weightToLatch,
-        secondWeightDate: dateStr,
-        secondWeightTime: timeStr,
+        secondWeightDate: formData.secondWeightDate || dateStr,
+        secondWeightTime: formData.secondWeightTime || timeStr,
         status: formData.status || pendingMatch?.status || 'Inward',
       };
 
       setFormData(updatedForm);
-
-      // Remove completed vehicle from pending vehicles
-      setPendingVehicles((curr) => {
-        const next = curr.filter(
-          (p) => p.transactionNo !== updatedForm.transactionNo &&
-                 (p.vehicleRegNo || '').replace(/[\s\-_]/g, '').toUpperCase() !== cleanVeh
-        );
-        try { localStorage.setItem('rmc_pending_vehicles', JSON.stringify(next)); } catch (e) {}
-        return next;
-      });
-
-      // Commit completed session to database
-      const completedPayload: WeighbridgeSession = {
-        sessionId: `WB-TX-${updatedForm.transactionNo}-${Date.now()}`,
-        transactionNo: updatedForm.transactionNo,
-        vehicleRegNo: updatedForm.vehicleRegNo,
-        vehicleNo: updatedForm.vehicleRegNo,
-        partyName: updatedForm.partyName,
-        firmName: updatedForm.firmName || company.firmName || 'DHARANI COTTON MILLS',
-        companyName: company.firmName || company.companyName || 'DHARANI COTTON MILLS',
-        locationName: updatedForm.locationName,
-        cultivatorName: updatedForm.cultivatorName,
-        loadSlipNo: updatedForm.loadSlipNo,
-        bagsBales: updatedForm.bagsBales,
-        mobileNo: updatedForm.mobileNo,
-        product: updatedForm.product,
-        material: updatedForm.product,
-        timestamp: new Date().toISOString(),
-        firstWeight: resolved1stWeight,
-        firstWeightTime: toSafeIsoTimestamp(resolved1stDate, resolved1stTime),
-        secondWeight: weightToLatch,
-        secondWeightTime: toSafeIsoTimestamp(dateStr, timeStr),
-        tareWeight: resolved1stWeight,
-        grossWeight: weightToLatch,
-        netWeight: Math.abs(weightToLatch - resolved1stWeight),
-        nettWeight: Math.abs(weightToLatch - resolved1stWeight),
-        rate: updatedForm.rate,
-        moisture: updatedForm.moisture,
-        deduction: updatedForm.deduction,
-        charges: updatedForm.charges,
-        vehicleType: updatedForm.vehicleType,
-        agent: updatedForm.agent,
-        village: updatedForm.village,
-        chessNo: updatedForm.chessNo,
-        chessAmount: updatedForm.chessAmount,
-        chessName: updatedForm.chessName,
-        finalRate: updatedForm.rate,
-        totalAmount: (Math.abs(weightToLatch - resolved1stWeight) * (updatedForm.rate || 0) / 100) + (updatedForm.charges || 0) + (updatedForm.chessAmount || 0),
-        status: 'completed',
-        operatorId: 'OP001',
-        operatorName: 'Weighbridge Operator',
-      };
-
-      api.createWeighbridgeSession(completedPayload).catch((e) => console.warn('Sync completed session error:', e));
-
       return { isFirstWeight: false, weight: weightToLatch };
     }
 
-    // 1st Weight
+    // 1st Weight Latch (Fresh vehicle)
     const updatedForm: TerminalFormData = {
       ...formData,
       firstWeight: weightToLatch,
       firstWeightDate: dateStr,
       firstWeightTime: timeStr,
+      secondWeight: null,
+      secondWeightDate: '',
+      secondWeightTime: null,
       status: formData.status || 'Inward',
     };
     setFormData(updatedForm);
 
-    const pendingSession: WeighbridgeSession = {
-      sessionId: `WB-TX-${updatedForm.transactionNo || 1}-${Date.now()}`,
-      transactionNo: updatedForm.transactionNo || 1,
-      vehicleRegNo: updatedForm.vehicleRegNo || '',
-      vehicleNo: updatedForm.vehicleRegNo || '',
-      partyName: updatedForm.partyName || '',
-      firmName: updatedForm.firmName || company.firmName || 'DHARANI COTTON MILLS',
-      companyName: company.firmName || company.companyName || 'DHARANI COTTON MILLS',
-      product: updatedForm.product || '',
-      material: updatedForm.product || '',
-      locationName: updatedForm.locationName || '',
-      cultivatorName: updatedForm.cultivatorName || '',
-      loadSlipNo: updatedForm.loadSlipNo || '',
-      bagsBales: updatedForm.bagsBales || '',
-      rate: updatedForm.rate || 0,
-      moisture: updatedForm.moisture !== undefined ? updatedForm.moisture : 0,
-      charges: updatedForm.charges || 0,
-      chessNo: updatedForm.chessNo || '',
-      chessName: updatedForm.chessName || '',
-      chessAmount: updatedForm.chessAmount || 0,
-      village: updatedForm.village || '',
-      mobileNo: updatedForm.mobileNo || '',
-      firstWeight: weightToLatch,
-      firstWeightTime: toSafeIsoTimestamp(dateStr, timeStr),
-      firstWeightDate: dateStr,
-      secondWeight: null,
-      secondWeightTime: null,
-      tareWeight: weightToLatch,
-      grossWeight: null,
-      netWeight: null,
-      nettWeight: null,
-      status: 'pending_2nd_weight',
-      timestamp: new Date().toISOString(),
-      evidence: evidenceList,
-      printOptions: {
-        printDuplicate: updatedForm.printDuplicate,
-        printQrCode: updatedForm.printQrCode,
-        printImages: updatedForm.printImages,
-      },
-    };
-
-    setPendingVehicles((curr) => {
-      const filtered = curr.filter(
-        (p) => p.transactionNo !== pendingSession.transactionNo &&
-               (p.vehicleRegNo || '').replace(/[\s\-_]/g, '').toUpperCase() !== cleanVeh
-      );
-      const next = [pendingSession, ...filtered];
-      try { localStorage.setItem('rmc_pending_vehicles', JSON.stringify(next)); } catch (e) {}
-      return next;
-    });
-
-    api.createWeighbridgeSession(pendingSession).catch((err) => {
-      console.warn('Auto-save pending session to DB warning:', err);
-    });
-
     return { isFirstWeight: true, weight: weightToLatch };
-  }, [currentWeight.weight, evidenceList, company, pendingVehicles, sessions, formData]);
+  }, [isCompletedRecord, currentWeight.weight, loadedPendingTxNo, pendingVehicles, formData]);
 
   // Save session payload to MySQL
   const buildSessionPayload = useCallback((): WeighbridgeSession => {
+    const { dateStr, timeStr } = getCurrentDateTimeStamp();
+    const effectiveSecondDate = formData.secondWeightDate || (formData.secondWeight !== null ? dateStr : '');
+    const effectiveSecondTime = formData.secondWeightTime || (formData.secondWeight !== null ? timeStr : null);
+    const effectiveSecondWeight = (formData.secondWeight !== null && formData.secondWeight !== undefined)
+      ? formData.secondWeight
+      : null;
+
+    const isCompleted = formData.firstWeight !== null && effectiveSecondWeight !== null && Number(effectiveSecondWeight) > 0;
+    const isOutward = (formData.status || '').toLowerCase().includes('outward');
+
+    const calculatedNett = (formData.firstWeight !== null && effectiveSecondWeight !== null)
+      ? Math.abs(effectiveSecondWeight - formData.firstWeight)
+      : calculations.nettWeight;
+
     const printOptions: PrintOptions = {
       printDuplicate: formData.printDuplicate,
       printQrCode: formData.printQrCode,
       printImages: formData.printImages,
     };
+
+    let tareWeight = null;
+    let grossWeight = null;
+    if (isOutward) {
+      tareWeight = formData.firstWeight;
+      grossWeight = effectiveSecondWeight;
+    } else {
+      grossWeight = formData.firstWeight;
+      tareWeight = effectiveSecondWeight;
+    }
 
     return {
       sessionId: `WB-TX-${formData.transactionNo}-${Date.now()}`,
@@ -921,17 +1068,18 @@ export const useWeighbridge = () => {
       timestamp: new Date().toISOString(),
       firstWeight: formData.firstWeight,
       firstWeightTime: formData.firstWeight ? toSafeIsoTimestamp(formData.firstWeightDate, formData.firstWeightTime) : null,
-      secondWeight: formData.secondWeight,
-      secondWeightTime: formData.secondWeight ? toSafeIsoTimestamp(formData.secondWeightDate, formData.secondWeightTime) : null,
-      tareWeight: formData.firstWeight,
-      grossWeight: formData.secondWeight,
-      netWeight: calculations.nettWeight,
-      nettWeight: calculations.nettWeight,
+      secondWeight: effectiveSecondWeight,
+      secondWeightTime: effectiveSecondWeight ? toSafeIsoTimestamp(effectiveSecondDate, effectiveSecondTime) : null,
+      tareWeight,
+      grossWeight,
+      netWeight: calculatedNett,
+      nettWeight: calculatedNett,
       rate: formData.rate,
       moisture: formData.moisture,
       deduction: formData.deduction,
       charges: formData.charges,
-      vehicleType: formData.vehicleType,
+      vehicleType: formData.vehicleType || '',
+      quality: formData.quality || '',
       agent: formData.agent,
       village: formData.village,
       chessNo: formData.chessNo,
@@ -941,117 +1089,327 @@ export const useWeighbridge = () => {
       totalAmount: calculations.totalAmount,
       printOptions,
       evidence: evidenceList,
-      status: formData.status || 'Inward',
+      status: isCompleted ? 'completed' : (formData.status || (isOutward ? 'Outward' : 'Inward')),
       operatorId: 'OP001',
       operatorName: 'Weighbridge Operator',
       adminName: 'System Admin',
     };
   }, [formData, calculations, evidenceList, company]);
 
-  // F2: Save (without printing)
-  const handleSave = useCallback(async () => {
-    const isCompleted = formData.firstWeight !== null && formData.secondWeight !== null;
-    const payload = buildSessionPayload();
-    payload.status = isCompleted ? 'completed' : 'pending_2nd_weight';
-
-    try {
-      await api.createWeighbridgeSession(payload);
-      if (isCompleted) {
-        setPendingVehicles((curr) => {
-          const next = curr.filter((p) => p.transactionNo !== payload.transactionNo && p.vehicleRegNo !== payload.vehicleRegNo);
-          try { localStorage.setItem('rmc_pending_vehicles', JSON.stringify(next)); } catch (e) {}
-          return next;
-        });
-        setSessions((curr) => [payload, ...curr.filter(s => s.transactionNo !== payload.transactionNo)]);
-      } else if (payload.firstWeight !== null) {
-        setPendingVehicles((curr) => {
-          const filtered = curr.filter((p) => p.transactionNo !== payload.transactionNo && p.vehicleRegNo !== payload.vehicleRegNo);
-          const next = [payload, ...filtered];
-          try { localStorage.setItem('rmc_pending_vehicles', JSON.stringify(next)); } catch (e) {}
-          return next;
-        });
-      }
-      await refreshTerminalData();
-      return payload;
-    } catch (err) {
-      console.error('Save session error:', err);
-      return payload;
+  // F2: Save / F4: Save & Print
+  const handleSave = useCallback(async (options?: { fromSaveAndPrint?: boolean }) => {
+    if (isCompletedRecord) {
+      toast({
+        title: 'Record Locked',
+        description: 'This transaction has completed both weighments and cannot be modified.',
+        variant: 'destructive',
+      });
+      return null;
     }
-  }, [buildSessionPayload, formData, refreshTerminalData]);
+    const rawVeh = (formData.vehicleRegNo || '').trim().toUpperCase();
+    if (!rawVeh || rawVeh.length < 3) {
+      toast({
+        title: 'Vehicle Number Required',
+        description: 'Please enter a valid Vehicle Registration Number (min 3 characters).',
+        variant: 'destructive',
+      });
+      return null;
+    }
 
-  // F4: Save & Print (Commits session and shows weigh slip modal)
-  const handleSaveAndPrint = useCallback(async () => {
-    const session = await handleSave();
+    const { dateStr, timeStr } = getCurrentDateTimeStamp();
+    const liveScale = currentWeight.weight > 0 ? currentWeight.weight : null;
+
+    // Check if this vehicle is an existing pending vehicle returning for 2nd weight
+    const isPendingVehicle = (loadedPendingTxNo !== null && loadedPendingTxNo === formData.transactionNo) ||
+      pendingVehicles.some((p) => Number(p.transactionNo) === Number(formData.transactionNo) && (p.firstWeight !== null || p.tareWeight !== null || p.grossWeight !== null));
+
+    // 2nd weight mode applies if it is a pending vehicle OR if 2nd weight has been explicitly entered > 0
+    const isSecondWeightMode = isPendingVehicle || (formData.secondWeight !== null && Number(formData.secondWeight) > 0);
+    
+    let finalFirstWeight = formData.firstWeight !== null ? Number(formData.firstWeight) : null;
+    let finalSecondWeight = formData.secondWeight !== null ? Number(formData.secondWeight) : null;
+
+    if (!isSecondWeightMode) {
+      // 1st Weight weighment for a new incoming vehicle
+      if (finalFirstWeight === null || finalFirstWeight <= 0) {
+        if (liveScale !== null && liveScale > 0) {
+          finalFirstWeight = liveScale;
+        } else {
+          toast({
+            title: 'Scale Weight Required',
+            description: 'Please capture a scale weight from the live indicator or enter 1st weight.',
+            variant: 'destructive',
+          });
+          return null;
+        }
+      }
+      // Guarantee second weight is null for 1st weight weighments
+      finalSecondWeight = null;
+    } else {
+      // 2nd Weight weighment for returning pending vehicle
+      if (finalFirstWeight === null || finalFirstWeight <= 0) {
+        const foundPending = pendingVehicles.find((p) => Number(p.transactionNo) === Number(formData.transactionNo));
+        if (foundPending) {
+          finalFirstWeight = Number(foundPending.firstWeight ?? foundPending.tareWeight ?? foundPending.grossWeight ?? 0);
+        }
+      }
+
+      if (finalSecondWeight === null || finalSecondWeight <= 0) {
+        if (liveScale !== null && liveScale > 0 && liveScale !== finalFirstWeight) {
+          finalSecondWeight = liveScale;
+        } else {
+          toast({
+            title: '2nd Weight Required',
+            description: 'Please capture 2nd scale weight before saving.',
+            variant: 'destructive',
+          });
+          return null;
+        }
+      }
+
+      if (finalSecondWeight === finalFirstWeight) {
+        toast({
+          title: 'Identical Weights',
+          description: '2nd weight cannot be identical to 1st weight (Net Weight is 0 kg).',
+          variant: 'destructive',
+        });
+        return null;
+      }
+    }
+
+    const resolvedFirstDate = formData.firstWeightDate || dateStr;
+    const resolvedFirstTime = formData.firstWeightTime || timeStr;
+    const resolvedSecondDate = formData.secondWeightDate || (finalSecondWeight !== null ? dateStr : '');
+    const resolvedSecondTime = formData.secondWeightTime || (finalSecondWeight !== null ? timeStr : null);
+
+    const isCompleted = finalFirstWeight !== null && finalFirstWeight > 0 && finalSecondWeight !== null && finalSecondWeight > 0;
+    const isOutward = (formData.status || '').toLowerCase().includes('outward');
+    const transactionStatus = isCompleted ? 'completed' : (formData.status || (isOutward ? 'Outward' : 'Inward'));
+
+    // Update local form state
+    setFormData((prev) => ({
+      ...prev,
+      vehicleRegNo: rawVeh,
+      firstWeight: finalFirstWeight,
+      firstWeightDate: resolvedFirstDate,
+      firstWeightTime: resolvedFirstTime,
+      secondWeight: finalSecondWeight,
+      secondWeightDate: resolvedSecondDate,
+      secondWeightTime: resolvedSecondTime,
+      status: transactionStatus,
+    }));
+
+    const payload = buildSessionPayload();
+    payload.vehicleRegNo = rawVeh;
+    payload.vehicleNo = rawVeh;
+    payload.firstWeight = finalFirstWeight;
+    payload.firstWeightTime = toSafeIsoTimestamp(resolvedFirstDate, resolvedFirstTime);
+
+    if (isOutward) {
+      payload.tareWeight = finalFirstWeight;
+      payload.grossWeight = finalSecondWeight;
+    } else {
+      payload.grossWeight = finalFirstWeight;
+      payload.tareWeight = finalSecondWeight;
+    }
+
+    if (finalSecondWeight !== null) {
+      payload.secondWeight = finalSecondWeight;
+      payload.secondWeightTime = toSafeIsoTimestamp(resolvedSecondDate, resolvedSecondTime);
+      payload.netWeight = Math.abs(finalSecondWeight - finalFirstWeight!);
+      payload.nettWeight = Math.abs(finalSecondWeight - finalFirstWeight!);
+    } else {
+      payload.secondWeight = null;
+      payload.secondWeightTime = null;
+      payload.netWeight = null;
+      payload.nettWeight = null;
+    }
+
+    payload.status = transactionStatus;
+
+    // Prepare WeighSlip snapshot before handleNew() clears the form
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
-    const todayStr = `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
     const nowTimeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-
-    const fDate = safeFormatDateString(formData.firstWeightDate || (session as any).firstWeightDate, session.firstWeightTime);
-    const fTime = safeFormatTimeString(formData.firstWeightTime || (session as any).firstWeightTime || nowTimeStr);
-    const sDate = session.secondWeight ? safeFormatDateString(formData.secondWeightDate || (session as any).secondWeightDate, session.secondWeightTime) : '';
-    const sTime = session.secondWeight ? safeFormatTimeString(formData.secondWeightTime || (session as any).secondWeightTime || nowTimeStr) : '';
+    const fDate = safeFormatDateString(formData.firstWeightDate || resolvedFirstDate, payload.firstWeightTime);
+    const fTime = safeFormatTimeString(formData.firstWeightTime || resolvedFirstTime || nowTimeStr);
+    const sDate = isCompleted ? safeFormatDateString(resolvedSecondDate, payload.secondWeightTime) : '';
+    const sTime = isCompleted ? safeFormatTimeString(resolvedSecondTime || nowTimeStr) : '';
 
     const companyAddressParts = [
-      company.address || 'Vikarabad',
+      company.address || 'Industrial Zone, Highway Bypass, Vikarabad',
       company.city || 'Hyderabad',
       company.state ? `${company.state}${company.pincode ? ` - ${company.pincode}` : ''}` : 'Telangana - 500033'
     ].filter(Boolean);
     const resolvedCompanyAddress = companyAddressParts.join(', ');
 
     const slip: WeighSlip = {
-      sessionId: session.sessionId,
-      transactionNo: session.transactionNo,
-      companyName: company.firmName || company.companyName || session.firmName || formData.firmName || 'DHARANI COTTON MILLS',
+      sessionId: payload.sessionId,
+      slipNumber: `WS-${payload.transactionNo}`,
+      transactionNo: payload.transactionNo,
+      companyName: company.firmName || company.companyName || payload.firmName || formData.firmName || 'DHARANI COTTON MILLS',
       companyAddress: resolvedCompanyAddress,
       phoneNo: company.phone || '+91 20 2712 8899',
-      partyName: session.partyName || formData.partyName || '',
-      product: session.product || formData.product || '',
-      material: session.material || formData.product || '',
-      status: formData.status || session.status || 'Inward',
-      locationName: formData.locationName || session.locationName || '',
-      cultivatorName: formData.cultivatorName || session.cultivatorName || '',
-      loadSlipNo: formData.loadSlipNo || session.loadSlipNo || '',
-      bagsBales: formData.bagsBales || session.bagsBales || '',
-      charges: formData.charges !== undefined ? formData.charges : (session.charges || 0),
-      rate: formData.rate !== undefined ? formData.rate : (session.rate || 0),
-      moisture: formData.moisture !== undefined ? formData.moisture : (session.moisture || 0),
-      chessNo: formData.chessNo || session.chessNo || '',
-      chessName: formData.chessName || session.chessName || '',
-      chessAmount: formData.chessAmount !== undefined ? formData.chessAmount : (session.chessAmount || 0),
-      village: formData.village || session.village || '',
-      mobileNo: formData.mobileNo || session.mobileNo || '',
-      vehicleNo: session.vehicleRegNo || formData.vehicleRegNo || '',
-      vehicleRegNo: session.vehicleRegNo || formData.vehicleRegNo || '',
-      firstWeight: session.firstWeight || formData.firstWeight || 0,
+      partyName: payload.partyName || formData.partyName || '-',
+      product: payload.product || payload.material || formData.product || 'Cotton',
+      material: payload.product || payload.material || formData.product || 'Cotton',
+      status: payload.status || 'Inward',
+      locationName: payload.locationName || formData.locationName || '',
+      cultivatorName: payload.cultivatorName || formData.cultivatorName || '',
+      loadSlipNo: payload.loadSlipNo || formData.loadSlipNo || '',
+      bagsBales: payload.bagsBales || formData.bagsBales || '',
+      charges: payload.charges !== undefined ? payload.charges : (formData.charges || 0),
+      rate: payload.rate !== undefined ? payload.rate : (formData.rate || 0),
+      moisture: payload.moisture !== undefined ? payload.moisture : (formData.moisture || 0),
+      chessNo: payload.chessNo || formData.chessNo || '',
+      chessName: payload.chessName || formData.chessName || '',
+      chessAmount: payload.chessAmount !== undefined ? payload.chessAmount : (formData.chessAmount || 0),
+      village: payload.village || formData.village || '',
+      mobileNo: payload.mobileNo || formData.mobileNo || '',
+      vehicleNo: rawVeh,
+      vehicleRegNo: rawVeh,
+      firstWeight: finalFirstWeight || 0,
       firstWeightDate: fDate,
       firstWeightTime: fTime,
-      secondWeight: session.secondWeight || formData.secondWeight || 0,
+      secondWeight: finalSecondWeight || 0,
       secondWeightDate: sDate,
       secondWeightTime: sTime,
-      nettWeight: calculations.nettWeight,
-      netWeight: calculations.nettWeight,
-      finalRate: calculations.finalRate,
-      totalAmount: calculations.totalAmount,
-      adminName: session.operatorName || 'System Admin',
-      operatorName: session.operatorName || 'System Admin',
-      firmName: session.firmName || formData.firmName,
+      nettWeight: isCompleted ? (payload.netWeight || 0) : 0,
+      netWeight: isCompleted ? (payload.netWeight || 0) : 0,
+      finalRate: payload.finalRate || calculations.finalRate,
+      totalAmount: isCompleted ? (payload.totalAmount || calculations.totalAmount) : 0,
+      adminName: 'System Admin',
+      operatorName: 'Weighbridge Operator',
+      firmName: payload.firmName || formData.firmName || 'DHARANI COTTON MILLS',
       dateTime: now.toISOString(),
-      tareWeight: session.tareWeight || formData.firstWeight || 0,
-      grossWeight: session.grossWeight || formData.secondWeight || 0,
-      deduction: formData.deduction,
-      vehicleType: formData.vehicleType,
-      agent: formData.agent,
-      printOptions: session.printOptions,
-      driverName: session.driverName || 'Driver',
-      destination: session.destination || formData.village || '',
-      evidence: session.evidence,
+      tareWeight: payload.tareWeight || 0,
+      grossWeight: payload.grossWeight || 0,
+      deduction: payload.deduction || formData.deduction,
+      vehicleType: payload.vehicleType || formData.vehicleType || '',
+      quality: payload.quality || formData.quality || '',
+      agent: payload.agent || formData.agent,
+      printOptions: payload.printOptions,
+      driverName: payload.driverName || 'Driver',
+      destination: payload.destination || formData.village || '',
+      evidence: evidenceList,
     };
 
-    setActiveSlip(slip);
-    api.createWeighSlip(slip).catch((e) => console.warn('Weigh slip save to DB warning:', e));
-    api.createWeighSlip(slip).catch((e) => console.warn('Weigh slip save to DB warning:', e));
-  }, [handleSave, formData, calculations, company]);
+    try {
+      await api.createWeighbridgeSession(payload);
+      api.createWeighSlip(slip).catch((e) => console.warn('Weigh slip save to DB warning:', e));
+
+      if (isCompleted) {
+        // Remove completed vehicle from pending queue
+        setLoadedPendingTxNo(null);
+        setPendingVehicles((curr) => {
+          const next = curr.filter((p) => p.transactionNo !== payload.transactionNo && (p.vehicleRegNo || '').toUpperCase() !== rawVeh);
+          try { localStorage.setItem('rmc_pending_vehicles', JSON.stringify(next)); } catch (e) {}
+          return next;
+        });
+        setSessions((curr) => [payload, ...curr.filter(s => s.transactionNo !== payload.transactionNo)]);
+
+        // Clear the saved record from the form and advance to next transaction number
+        await handleNew();
+
+        setSaveSuccessPopup({
+          isOpen: true,
+          title: 'Record Saved Successfully',
+          message: `Transaction #${payload.transactionNo} (${rawVeh}) 2nd weighment completed (Nett: ${(payload.netWeight || 0).toLocaleString()} kg).`,
+          transactionNo: payload.transactionNo,
+          vehicleRegNo: rawVeh,
+          status: 'Completed',
+          weightLabel: `Nett: ${(payload.netWeight || 0).toLocaleString()} kg`,
+          isSecondWeight: true,
+          slip,
+          autoPrintOnOk: Boolean(options?.fromSaveAndPrint),
+        });
+      } else {
+        // 1st weight recorded -> add to pending vehicles immediately
+        setLoadedPendingTxNo(null);
+        setPendingVehicles((curr) => {
+          const filtered = curr.filter((p) => p.transactionNo !== payload.transactionNo && (p.vehicleRegNo || '').toUpperCase() !== rawVeh);
+          const next = [payload, ...filtered];
+          try { localStorage.setItem('rmc_pending_vehicles', JSON.stringify(next)); } catch (e) {}
+          return next;
+        });
+
+        // After saving 1st weight, advance to next transaction number and clear inputs
+        await handleNew();
+
+        setSaveSuccessPopup({
+          isOpen: true,
+          title: 'Record Saved Successfully',
+          message: `Transaction #${payload.transactionNo} (${rawVeh}) added to Pending Vehicles for 2nd weighment.`,
+          transactionNo: payload.transactionNo,
+          vehicleRegNo: rawVeh,
+          status: isOutward ? 'Outward' : 'Inward',
+          weightLabel: `1st Wt (${isOutward ? 'Tare' : 'Gross'}): ${(finalFirstWeight || 0).toLocaleString()} kg`,
+          isSecondWeight: false,
+          slip,
+          autoPrintOnOk: Boolean(options?.fromSaveAndPrint),
+        });
+      }
+
+      if (payload.partyName && payload.partyName.trim()) {
+        setSavedParties((curr) => {
+          const clean = payload.partyName.trim().toLowerCase();
+          const filtered = curr.filter((p) => (p.partyName || p.party_name || '').trim().toLowerCase() !== clean);
+          return [
+            {
+              partyName: payload.partyName.trim(),
+              locationName: payload.locationName || '',
+              cultivatorName: payload.cultivatorName || '',
+              village: payload.village || '',
+              mobileNo: payload.mobileNo || '',
+              product: payload.product || payload.material || '',
+              bagsBales: payload.bagsBales || '',
+              rate: payload.rate || 0,
+              chessName: payload.chessName || '',
+              chessNo: payload.chessNo || '',
+              chessAmount: payload.chessAmount || 0,
+              charges: payload.charges || 0,
+              status: payload.status || 'Inward',
+            },
+            ...filtered,
+          ];
+        });
+      }
+      await refreshTerminalData();
+      return payload;
+    } catch (err) {
+      console.error('Save session error:', err);
+      toast({
+        title: 'Save Failed',
+        description: 'Could not save weighbridge record to database. Please try again.',
+        variant: 'destructive',
+      });
+      return null;
+    }
+  }, [isCompletedRecord, buildSessionPayload, formData, currentWeight.weight, refreshTerminalData, handleNew, toast, company, evidenceList, calculations, loadedPendingTxNo, pendingVehicles]);
+
+  // Confirm OK on Centered Save Success Popup -> triggers automatic print if initiated via Save & Print (F4)
+  const confirmSaveSuccessPopup = useCallback(() => {
+    const popup = saveSuccessPopup;
+    setSaveSuccessPopup(null);
+    if (!popup) return;
+
+    if (popup.autoPrintOnOk && popup.slip) {
+      setAutoPrintSlip(true);
+      setActiveSlip(popup.slip);
+    } else if (popup.isSecondWeight && popup.slip) {
+      setAutoPrintSlip(false);
+      setActiveSlip(popup.slip);
+    }
+  }, [saveSuccessPopup]);
+
+  const dismissSaveSuccessPopup = useCallback(() => {
+    setSaveSuccessPopup(null);
+  }, []);
+
+  // F4: Save & Print (Saves record, shows centered "Record Saved Successfully" popup with OK -> auto prints slip)
+  const handleSaveAndPrint = useCallback(async () => {
+    return await handleSave({ fromSaveAndPrint: true });
+  }, [handleSave]);
 
   // F5: Print (Open slip modal for current transaction)
   const handlePrint = useCallback(() => {
@@ -1113,7 +1471,8 @@ export const useWeighbridge = () => {
       tareWeight: formData.firstWeight || 0,
       grossWeight: formData.secondWeight || 0,
       deduction: formData.deduction,
-      vehicleType: formData.vehicleType,
+      vehicleType: formData.vehicleType || '',
+      quality: formData.quality || '',
       agent: formData.agent,
       printOptions: {
         printDuplicate: formData.printDuplicate,
@@ -1124,6 +1483,7 @@ export const useWeighbridge = () => {
       destination: formData.village || '',
       evidence: evidenceList,
     };
+    setAutoPrintSlip(false);
     setActiveSlip(slip);
     api.createWeighSlip(slip).catch((e) => console.warn('Weigh slip save to DB warning:', e));
   }, [formData, calculations, evidenceList, company]);
@@ -1135,58 +1495,45 @@ export const useWeighbridge = () => {
       transactionNo: prev.transactionNo,
     }));
     setActiveSlip(null);
+    setAutoPrintSlip(false);
+    setLoadedPendingTxNo(null);
   }, []);
 
   // Transaction Navigation (◀ [ txNo ] ▶)
   const navigateTransaction = useCallback((dir: 'prev' | 'next') => {
-    setFormData((prev) => {
-      const validTxs = [...sessions, ...pendingVehicles]
-        .map((s) => Number(s.transactionNo) || 0)
-        .filter((n) => n > 0 && n < 100);
-      const maxRecordedTx = validTxs.length > 0 ? Math.max(...validTxs) : 0;
-      const maxAllowed = Math.max(1, maxRecordedTx + 1);
-      const newTx = dir === 'prev' ? Math.max(1, prev.transactionNo - 1) : Math.min(maxAllowed, prev.transactionNo + 1);
-      const found = sessions.find((s) => s.transactionNo === newTx) || pendingVehicles.find((p) => p.transactionNo === newTx);
-      if (found) {
-        return {
-          ...initialForm,
-          transactionNo: newTx,
-          vehicleRegNo: found.vehicleRegNo || '',
-          partyName: found.partyName || '',
-          product: found.product || found.material || '',
-          status: found.status || '',
-          firmName: found.firmName || '',
-          locationName: (found as any).locationName || '',
-          cultivatorName: (found as any).cultivatorName || '',
-          loadSlipNo: (found as any).loadSlipNo || '',
-          rate: found.rate || 0,
-          moisture: found.moisture || 0,
-          deduction: found.deduction || 0,
-          charges: found.charges || 0,
-          vehicleType: found.vehicleType || '',
-          bagsBales: (found as any).bagsBales || '',
-          agent: found.agent || '',
-          village: (found as any).village || '',
-          chessNo: (found as any).chessNo || '',
-          chessAmount: (found as any).chessAmount || 0,
-          chessName: (found as any).chessName || '',
-          mobileNo: (found as any).mobileNo || '',
-          firstWeight: found.firstWeight ?? null,
-          firstWeightDate: (found as any).firstWeightDate || '',
-          firstWeightTime: found.firstWeightTime || null,
-          secondWeight: found.secondWeight ?? null,
-          secondWeightDate: (found as any).secondWeightDate || '',
-          secondWeightTime: found.secondWeightTime || null,
-        };
-      }
-      return {
-        ...initialForm,
-        transactionNo: newTx,
-      };
-    });
-  }, [sessions, pendingVehicles]);
+    const validTxs = [...sessions, ...pendingVehicles]
+      .map((s) => Number(s.transactionNo) || 0)
+      .filter((n) => n > 0);
+    const maxRecordedTx = validTxs.length > 0 ? Math.max(...validTxs) : 0;
+    const maxAllowed = Math.max(1, maxRecordedTx + 1);
+    const newTx = dir === 'prev' ? Math.max(1, formData.transactionNo - 1) : Math.min(maxAllowed, formData.transactionNo + 1);
+    const foundPending = pendingVehicles.find((p) => Number(p.transactionNo) === newTx);
+    if (foundPending) {
+      loadPendingVehicle(foundPending);
+      return;
+    }
 
-  // Search and fetch transaction from pending vehicles, sessions, or MySQL
+    const foundSession = sessions.find((s) => Number(s.transactionNo) === newTx);
+    if (foundSession) {
+      const isPending = (foundSession.secondWeight === null || Number(foundSession.secondWeight) === 0) &&
+                        (foundSession.firstWeight !== null && Number(foundSession.firstWeight) > 0) &&
+                        foundSession.status !== 'completed' && foundSession.status !== 'Completed';
+      if (isPending) {
+        loadPendingVehicle(foundSession);
+      } else {
+        loadFullSession(foundSession);
+      }
+      return;
+    }
+
+    setLoadedPendingTxNo(null);
+    setFormData({
+      ...initialForm,
+      transactionNo: newTx,
+    });
+  }, [sessions, pendingVehicles, formData.transactionNo, loadPendingVehicle, loadFullSession]);
+
+  // Search and fetch transaction from pending vehicles, sessions, or backend
   const searchAndLoadTransaction = useCallback(async (txNo: number | string) => {
     const num = Number(txNo);
     if (!num || isNaN(num) || num <= 0) {
@@ -1197,46 +1544,75 @@ export const useWeighbridge = () => {
     const pendingMatch = pendingVehicles.find((p) => Number(p.transactionNo) === num);
     if (pendingMatch) {
       loadPendingVehicle(pendingMatch);
+      const vehStatus = (pendingMatch.status || 'Inward').toLowerCase().includes('outward') ? 'Outward' : 'Inward';
       return {
         found: true,
         source: 'pending' as const,
         data: pendingMatch,
-        message: `Loaded Transaction #${num} (${pendingMatch.vehicleRegNo}) from Pending Vehicles`,
+        message: `Ticket #${num} (${pendingMatch.vehicleRegNo}) loaded for ${vehStatus} 2nd weight`,
       };
     }
 
     // 2. Search in local sessions list
     const sessionMatch = sessions.find((s) => Number(s.transactionNo) === num);
     if (sessionMatch) {
-      loadFullSession(sessionMatch);
-      return {
-        found: true,
-        source: 'sessions' as const,
-        data: sessionMatch,
-        message: `Loaded Transaction #${num} (${sessionMatch.vehicleRegNo}) from Saved Sessions`,
-      };
+      const isPending = (sessionMatch.secondWeight === null || Number(sessionMatch.secondWeight) === 0) &&
+                        (sessionMatch.firstWeight !== null && Number(sessionMatch.firstWeight) > 0) &&
+                        sessionMatch.status !== 'completed' && sessionMatch.status !== 'Completed';
+      if (isPending) {
+        loadPendingVehicle(sessionMatch);
+        const vehStatus = (sessionMatch.status || 'Inward').toLowerCase().includes('outward') ? 'Outward' : 'Inward';
+        return {
+          found: true,
+          source: 'pending' as const,
+          data: sessionMatch,
+          message: `Ticket #${num} (${sessionMatch.vehicleRegNo}) loaded for ${vehStatus} 2nd weight`,
+        };
+      } else {
+        loadFullSession(sessionMatch);
+        return {
+          found: true,
+          source: 'sessions' as const,
+          data: sessionMatch,
+          message: `Ticket #${num} (${sessionMatch.vehicleRegNo}) loaded`,
+        };
+      }
     }
 
-    // 3. Search via Backend API in MySQL
+    // 3. Search via Backend API
     try {
       const fetched = await api.getWeighbridgeSession(String(num));
       if (fetched && (fetched.transactionNo || fetched.sessionId)) {
-        loadFullSession(fetched);
-        return {
-          found: true,
-          source: 'database' as const,
-          data: fetched,
-          message: `Loaded Transaction #${num} (${fetched.vehicleRegNo}) from Database`,
-        };
+        const isPending = (fetched.secondWeight === null || Number(fetched.secondWeight) === 0) &&
+                          (fetched.firstWeight !== null && Number(fetched.firstWeight) > 0) &&
+                          fetched.status !== 'completed' && fetched.status !== 'Completed';
+        if (isPending) {
+          loadPendingVehicle(fetched);
+          const vehStatus = (fetched.status || 'Inward').toLowerCase().includes('outward') ? 'Outward' : 'Inward';
+          return {
+            found: true,
+            source: 'pending' as const,
+            data: fetched,
+            message: `Ticket #${num} (${fetched.vehicleRegNo}) loaded for ${vehStatus} 2nd weight`,
+          };
+        } else {
+          loadFullSession(fetched);
+          return {
+            found: true,
+            source: 'database' as const,
+            data: fetched,
+            message: `Ticket #${num} (${fetched.vehicleRegNo}) loaded`,
+          };
+        }
       }
     } catch (e) {
-      // not in MySQL
+      // not found
     }
 
     return {
       found: false,
       source: 'none' as const,
-      message: `Transaction #${num} was not found in pending vehicles or saved sessions.`,
+      message: `Ticket #${num} was not found in pending vehicles or past records.`,
     };
   }, [pendingVehicles, sessions, loadPendingVehicle, loadFullSession]);
 
@@ -1261,8 +1637,10 @@ export const useWeighbridge = () => {
 
   const addEvidenceItems = useCallback((items: Evidence[]) => {
     setEvidenceList((prev) => {
-      const combined = [...items, ...prev];
-      const unique = combined.filter((v, i, a) => a.findIndex(t => t.id === v.id || t.url === v.url) === i);
+      const incomingAngles = new Set(items.map((it) => it.angle).filter(Boolean));
+      const keptPrev = prev.filter((p) => !p.angle || !incomingAngles.has(p.angle));
+      const combined = [...items, ...keptPrev];
+      const unique = combined.filter((v, i, a) => a.findIndex((t) => t.id === v.id || t.url === v.url) === i);
       return unique.slice(0, 6);
     });
   }, []);
@@ -1270,13 +1648,20 @@ export const useWeighbridge = () => {
   return {
     currentWeight,
     formData,
+    setFormData,
     calculations,
     evidenceList,
     setEvidenceList,
     addEvidenceItems,
     sessions,
     pendingVehicles,
+    isCompletedRecord,
     activeSlip,
+    autoPrintSlip,
+    setAutoPrintSlip,
+    saveSuccessPopup,
+    confirmSaveSuccessPopup,
+    dismissSaveSuccessPopup,
     isLoading,
     setActiveSlip,
     updateFormField,
@@ -1294,7 +1679,13 @@ export const useWeighbridge = () => {
     takeSnapshot,
     refreshTerminalData,
     setCurrentWeight,
+    setManualWeight,
+    clearManualWeight,
+    isManualOverride: isManualOverrideRef.current,
     zeroScale,
+    savedParties,
+    setSavedParties,
+    applyPartyDetails,
     latestGateVehicle,
     recentGateVehicles,
     autoSyncGateVehicle,

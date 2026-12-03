@@ -8,7 +8,9 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
-const logsDir = path.join(projectRoot, 'logs');
+const logsDir = process.env.USER_DATA_DIR
+  ? path.join(process.env.USER_DATA_DIR, 'logs')
+  : path.join(projectRoot, 'logs');
 const logFile = path.join(logsDir, 'cloud-sync.log');
 
 dotenv.config({ path: path.join(__dirname, '.env') });
@@ -61,11 +63,11 @@ export class CloudSyncService {
     this.remoteHost = process.env.REMOTE_DB_HOST || '213.210.37.249';
     this.remotePort = Number(process.env.REMOTE_DB_PORT) || 3306;
     this.remoteUser = process.env.REMOTE_DB_USER || 'rmc_user';
-    this.remotePassword = process.env.REMOTE_DB_PASSWORD || 'SecureRmcPassword2026!';
-    this.remoteDatabase = process.env.REMOTE_DB_NAME || 'rmc_gate_system';
+    this.remotePassword = process.env.REMOTE_DB_PASSWORD || '';
+    this.remoteDatabase = process.env.REMOTE_DB_NAME || 'rmc_gate_system_server';
 
     this.cloudServerUrl = (process.env.CLOUD_SERVER_URL || 'http://213.210.37.249:3001').trim().replace(/\/+$/, '');
-    this.cloudSyncSecret = process.env.CLOUD_SYNC_SECRET || 'Aparna_RMC_Cloud_Sync_Secret_2026!';
+    this.cloudSyncSecret = process.env.CLOUD_SYNC_SECRET || '';
     this.plantId = process.env.PLANT_ID || 'PL01';
     this.intervalMs = Math.max(5000, Number(process.env.CLOUD_SYNC_INTERVAL_MS) || 300000); // 5 minutes default
     this.syncBatchSize = Number(process.env.CLOUD_SYNC_BATCH_SIZE) || 200;
@@ -89,60 +91,28 @@ export class CloudSyncService {
     // Topological order: Master and parent tables MUST be synchronized before child tables!
     this.targetTables = [
       // Stage 1: Core master settings, configuration & devices
-      'plants',
       'roles',
       'company_settings',
-      'loading_bays',
       'device_ftp_config',
       'device_network_config',
       'device_rtsp_config',
+      'ftp_configs',
       'camera_devices',
       'weighbridge_devices',
-      'report_field_configs',
-      'anpr_config',
+      'printer_devices',
 
       // Stage 2: Users & Profiles
       'users',
-      'vehicles',
-      'drivers',
-      'vehicle_documents',
-      'vehicle_maintenance',
-      'parts_inventory',
-      'inventory_items',
 
-      // Stage 3: SAP Documents & Master Config
-      'sap_connection_config',
-      'sap_purchase_orders',
-      'sap_outbound_deliveries',
-
-      // Stage 4: Operations & Sessions
+      // Stage 3: Operations & Sessions
       'weighbridge_sessions',
       'weigh_slips',
-      'loading_sessions',
-      'dispatches',
-      'trips',
-      'driver_trip_assignments',
-      'trip_events',
-      'exit_verifications',
 
-      // Stage 5: Telemetry, Logs & Evidence
+      // Stage 4: Telemetry, Logs & Evidence
       'anpr_events',
       'anpr_evidence',
-      'incidents',
-      'fuel_records',
-      'maintenance_tasks',
-      'stock_movements',
-      'reorder_alerts',
-      'invoices',
-      'payments',
-      'generated_reports',
-      'audit_logs',
-
-      // Stage 6: SAP Sync queues
-      'sap_weighbridge_sync',
-      'sap_exit_sync',
-      'sap_billing_sync',
-      'sap_sync_queue'
+      'mobile_alerts',
+      'audit_logs'
     ];
   }
 
@@ -162,13 +132,13 @@ export class CloudSyncService {
         const stats = fs.statSync(logFile);
         if (stats.size > 10 * 1024 * 1024) {
           const oldFile = `${logFile}.1`;
-          try { if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile); } catch {}
-          try { fs.renameSync(logFile, oldFile); } catch {}
+          try { if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile); } catch { }
+          try { fs.renameSync(logFile, oldFile); } catch { }
         }
       }
 
       fs.appendFileSync(logFile, line + '\n', 'utf8');
-    } catch {}
+    } catch { }
   }
 
   // Initialize tracking tables and background loop
@@ -322,8 +292,18 @@ export class CloudSyncService {
           const [rows] = await pool.query(query, params);
 
           if (rows && rows.length > 0) {
+            let processedRows = rows;
+            if (table === 'company_settings') {
+              processedRows = rows.map((r) => {
+                const copy = { ...r };
+                if (typeof copy.logo_url === 'string' && copy.logo_url.length > 60000) {
+                  copy.logo_url = '/logo.png';
+                }
+                return copy;
+              });
+            }
             batchPayload[table] = {
-              rows,
+              rows: processedRows,
               orderCol,
               maxTimestamp: orderCol
                 ? rows.reduce((max, r) => (new Date(r[orderCol]) > new Date(max) ? r[orderCol] : max), rows[0][orderCol])
@@ -460,7 +440,7 @@ export class CloudSyncService {
         if (sampleCols.length === 0) continue;
 
         const colList = sampleCols.map((c) => `\`${c}\``).join(', ');
-        
+
         // Exclude primary key columns from UPDATE clause so existing keys are stable
         const nonPkCols = sampleCols.filter((c) => !pkCols.has(c));
         const updateCols = nonPkCols.length > 0 ? nonPkCols : sampleCols;
@@ -497,12 +477,30 @@ export class CloudSyncService {
         try {
           await conn.query('SET FOREIGN_KEY_CHECKS = 1');
           await conn.rollback();
-        } catch {}
+        } catch { }
       }
       this.log(`Direct DB sync error: ${err.message}`);
       return { success: false, error: err.message };
     } finally {
       if (conn) conn.release();
+    }
+  }
+
+  // Immediately push event tables (e.g. mobile_alerts, weigh_slips) to Central Server without waiting for 5-min timer
+  async pushRealtimeTables(tablesData) {
+    if (!this.isEnabled || !tablesData || typeof tablesData !== 'object') return { skipped: true };
+    try {
+      if (this.remoteDbPool) {
+        const res = await this.pushDirectMysql(tablesData);
+        if (res.success) return { success: true, channel: 'direct_mysql' };
+      }
+      if (this.cloudServerUrl && this.cloudSyncSecret) {
+        const res = await this.pushHttpSync(tablesData);
+        if (res.success) return { success: true, channel: 'http_api' };
+      }
+      return { success: false };
+    } catch (err) {
+      return { success: false, error: err.message };
     }
   }
 

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { User, Role, LoginCredentials, DEMO_USERS, hasPermission as checkPermission, canAccessRoute as checkRouteAccess } from '@/types/auth';
+import { User, Role, LoginCredentials, hasPermission as checkPermission, canAccessRoute as checkRouteAccess } from '@/types/auth';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
 
@@ -12,6 +12,7 @@ interface AuthContextType {
   login: (credentials: LoginCredentials) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   switchUser: (username: string, password?: string) => Promise<{ success: boolean; error?: string }>;
+  reloadSession: () => Promise<void>;
   hasPermission: (permission: string) => boolean;
   canAccessRoute: (path: string) => boolean;
 }
@@ -52,31 +53,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async function initAuth() {
       const savedToken = localStorage.getItem(TOKEN_KEY);
       if (!savedToken) {
-        // Auto-login as admin by default for smooth plant operation if no user is set
-        try {
-          const autoRes = await api.login({ username: 'admin', password: 'admin123' });
-          if (autoRes.success) {
-            setUser(autoRes.user);
-            setRole(autoRes.role);
-            setToken(autoRes.token);
-            localStorage.setItem(TOKEN_KEY, autoRes.token);
-            localStorage.setItem(USER_KEY, JSON.stringify(autoRes.user));
-            localStorage.setItem(ROLE_KEY, JSON.stringify(autoRes.role));
-          }
-        } catch (e) {
-          console.warn('Auto-login fallback unavailable:', e);
-        }
+        setUser(null);
+        setRole(null);
+        setToken(null);
         setIsLoading(false);
         return;
       }
 
       try {
         const meRes = await api.getMe();
-        if (meRes.user && meRes.role) {
+        if (meRes?.user && meRes?.role) {
           setUser(meRes.user);
           setRole(meRes.role);
           localStorage.setItem(USER_KEY, JSON.stringify(meRes.user));
           localStorage.setItem(ROLE_KEY, JSON.stringify(meRes.role));
+        } else {
+          localStorage.removeItem(TOKEN_KEY);
+          localStorage.removeItem(USER_KEY);
+          localStorage.removeItem(ROLE_KEY);
+          setToken(null);
+          setUser(null);
+          setRole(null);
         }
       } catch (err) {
         console.warn('Token validation failed, resetting session:', err);
@@ -120,7 +117,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = useCallback(async () => {
     try {
-      await api.logout().catch(() => {});
+      await api.logout().catch(() => { });
     } finally {
       setToken(null);
       setUser(null);
@@ -132,12 +129,63 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  const reloadSession = useCallback(async () => {
+    try {
+      const meRes = await api.getMe();
+      if (meRes.user && meRes.role) {
+        const safeParse = (v: any): string[] => {
+          if (Array.isArray(v)) return v;
+          if (typeof v === 'string') {
+            try {
+              const p = JSON.parse(v);
+              if (Array.isArray(p)) return p;
+            } catch { }
+          }
+          return [];
+        };
+        const updatedRole = {
+          ...meRes.role,
+          modules: safeParse(meRes.role.modules),
+          permissions: safeParse(meRes.role.permissions),
+        };
+        setUser(meRes.user);
+        setRole(updatedRole);
+        localStorage.setItem(USER_KEY, JSON.stringify(meRes.user));
+        localStorage.setItem(ROLE_KEY, JSON.stringify(updatedRole));
+      }
+    } catch (err) {
+      console.warn('Failed to refresh session:', err);
+    }
+  }, []);
+
+  // Listen to cross-component auth/role refresh & expiration events
+  useEffect(() => {
+    const handleAuthRefresh = () => {
+      reloadSession();
+    };
+    const handleAuthExpired = () => {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(USER_KEY);
+      localStorage.removeItem(ROLE_KEY);
+      setToken(null);
+      setUser(null);
+      setRole(null);
+    };
+    window.addEventListener('rmc_auth_refresh', handleAuthRefresh);
+    window.addEventListener('rmc_auth_expired', handleAuthExpired);
+    return () => {
+      window.removeEventListener('rmc_auth_refresh', handleAuthRefresh);
+      window.removeEventListener('rmc_auth_expired', handleAuthExpired);
+    };
+  }, [reloadSession]);
+
   const switchUser = useCallback(async (username: string, password?: string) => {
-    const demo = DEMO_USERS.find(d => d.username === username);
-    const pass = password || demo?.defaultPass || 'admin123';
-    const result = await login({ username, password: pass });
+    if (!password) {
+      return { success: false, error: 'Password is required to switch accounts.' };
+    }
+    const result = await login({ username, password });
     if (result.success) {
-      toast.success(`Switched role to ${demo?.roleName || username}`);
+      toast.success(`Switched account to ${username}`);
     }
     return result;
   }, [login]);
@@ -161,6 +209,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         login,
         logout,
         switchUser,
+        reloadSession,
         hasPermission: hasPerm,
         canAccessRoute: canAccess,
       }}

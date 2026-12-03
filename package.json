@@ -1,16 +1,23 @@
 {
-  "name": "vite_react_shadcn_ts",
+  "name": "dharani-weighbridge",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:ui": "vite build",
     "build:dev": "vite build --mode development",
+    "build:portable": "vite build && electron-builder --config electron-builder.json",
+    "electron:dev": "electron .",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
     "@hookform/resolvers": "^3.10.0",
     "@radix-ui/react-accordion": "^1.2.11",
     "@radix-ui/react-alert-dialog": "^1.1.14",

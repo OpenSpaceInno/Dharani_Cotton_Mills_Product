@@ -1,209 +1,155 @@
-import { useDeviceConfig } from '@/hooks/useDeviceConfig';
-import { DeviceList } from '@/components/device/DeviceList';
-import { NetworkConfigPanel } from '@/components/device/NetworkConfigPanel';
-import { VideoConfigPanel } from '@/components/device/VideoConfigPanel';
-import { ImageConfigPanel } from '@/components/device/ImageConfigPanel';
-import { ANPRConfigPanel } from '@/components/device/ANPRConfigPanel';
-import { WebhookConfigPanel } from '@/components/device/WebhookConfigPanel';
-import { RTSPConfigPanel } from '@/components/device/RTSPConfigPanel';
-import { LiveStreamViewer } from '@/components/device/LiveStreamViewer';
-import { DeviceActions } from '@/components/device/DeviceActions';
+import React, { useState, useEffect } from 'react';
+import { 
+  Camera, 
+  Scale, 
+  Printer, 
+  FolderGit2, 
+  Settings2, 
+  Lock
+} from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent } from '@/components/ui/card';
-import { Camera, Network, Video, Image, ScanLine, Webhook, Settings, Radio } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { useAuth } from '@/hooks/useAuth';
+import { isSuperAdminRole } from '@/types/auth';
+
+import { CameraManager } from '@/components/device/CameraManager';
+import { WeighbridgeScaleManager } from '@/components/device/WeighbridgeScaleManager';
+import { PrinterManager } from '@/components/device/PrinterManager';
+import { FtpConfigManager } from '@/components/device/FtpConfigManager';
 
 export default function DeviceConfig() {
-  const {
-    devices,
-    selectedDevice,
-    isLoading,
-    isTesting,
-    networkConfig,
-    videoConfig,
-    imageConfig,
-    anprConfig,
-    webhookConfig,
-    rtspConfig,
-    selectDevice,
-    refreshDevices,
-    saveNetworkConfig,
-    saveVideoConfig,
-    saveImageConfig,
-    saveANPRConfig,
-    saveWebhookConfig,
-    saveRTSPConfig,
-    testConnection,
-    testWebhook,
-    testRTSPStream,
-    rebootDevice,
-    addDevice,
-    deleteDevice,
-    exportDeviceConfig,
-    setNetworkConfig,
-    setVideoConfig,
-    setImageConfig,
-    setANPRConfig,
-    setWebhookConfig,
-    setRTSPConfig,
-  } = useDeviceConfig();
+  const { user, role, hasPermission } = useAuth();
+  const isSuperAdmin = isSuperAdminRole(user, role);
+
+  const canCamerasTab = isSuperAdmin || hasPermission('device:tab_cameras');
+  const canScaleTab = isSuperAdmin || hasPermission('device:tab_scale');
+  const canPrintersTab = isSuperAdmin || hasPermission('device:tab_printers');
+  const canFtpTab = isSuperAdmin || hasPermission('device:tab_ftp');
+
+  const [activeTab, setActiveTab] = useState(() => {
+    if (canCamerasTab) return 'cameras';
+    if (canScaleTab) return 'weighbridge';
+    if (canPrintersTab) return 'printers';
+    if (canFtpTab) return 'ftp';
+    return 'cameras';
+  });
+
+  useEffect(() => {
+    const allowed: Record<string, boolean> = {
+      cameras: canCamerasTab,
+      weighbridge: canScaleTab,
+      printers: canPrintersTab,
+      ftp: canFtpTab,
+    };
+    if (!allowed[activeTab]) {
+      const first = (['cameras', 'weighbridge', 'printers', 'ftp'] as const).find(t => allowed[t]);
+      if (first) setActiveTab(first);
+    }
+  }, [activeTab, canCamerasTab, canScaleTab, canPrintersTab, canFtpTab]);
 
   return (
-    <div className="p-6 space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+    <div className="space-y-6">
+      {/* Top Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
-            <Settings className="h-7 w-7" />
-            Device Configuration
+          <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
+            <Settings2 className="h-6 w-6 text-primary" />
+            Device & Hardware Configuration Hub
           </h1>
-          <p className="text-muted-foreground mt-1">
-            Manage ANPR camera settings and network configuration
+          <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+            Centrally manage and test connected IP cameras, digital weighbridge scale indicators, thermal/matrix slip printers, and FTP storage.
           </p>
         </div>
+
+        <div className="flex items-center gap-2">
+          <Badge variant="outline" className="px-2.5 py-1 text-xs font-mono bg-card text-foreground border-border flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+            Hardware Controller Active
+          </Badge>
+        </div>
       </div>
 
-      <div className="grid grid-cols-12 gap-6">
-        {/* Device List - Left Panel */}
-        <div className="col-span-12 lg:col-span-3">
-          <DeviceList
-            devices={devices}
-            selectedDevice={selectedDevice}
-            onSelectDevice={selectDevice}
-            onRefresh={refreshDevices}
-            onAddDevice={addDevice}
-            isLoading={isLoading}
-          />
-        </div>
+      {/* Main Tabs */}
+      {!canCamerasTab && !canScaleTab && !canPrintersTab && !canFtpTab ? (
+        <Card className="border-amber-500/30 bg-amber-500/5">
+          <CardContent className="p-8 text-center space-y-2">
+            <Lock className="h-8 w-8 text-amber-500 mx-auto" />
+            <h3 className="text-base font-semibold text-foreground">No Device Config Tabs Enabled</h3>
+            <p className="text-xs text-muted-foreground max-w-md mx-auto">
+              Super Admin has not enabled specific device tabs for your role. Contact Super Admin to grant access to Cameras, Weighbridge Indicator, Slip Printers, or FTP Server Profiles.
+            </p>
+          </CardContent>
+        </Card>
+      ) : (
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+          <TabsList className="flex flex-wrap w-full h-auto p-1 bg-muted/60 border border-border rounded-xl gap-1">
+            {canCamerasTab && (
+              <TabsTrigger
+                value="cameras"
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm rounded-lg text-xs sm:text-sm font-semibold transition-all"
+              >
+                <Camera className="h-4 w-4 text-blue-500" />
+                <span>Cameras (ANPR & CCTV)</span>
+              </TabsTrigger>
+            )}
 
-        {/* Configuration Panels - Right Panel */}
-        <div className="col-span-12 lg:col-span-9">
-          {selectedDevice ? (
-            <div className="grid grid-cols-12 gap-6">
-              {/* Configuration Tabs */}
-              <div className="col-span-12 xl:col-span-8">
-                <Tabs defaultValue="rtsp" className="w-full">
-                  <TabsList className="grid grid-cols-6 w-full">
-                    <TabsTrigger value="rtsp" className="flex items-center gap-1">
-                      <Radio className="h-4 w-4" />
-                      <span className="hidden sm:inline">RTSP</span>
-                    </TabsTrigger>
-                    <TabsTrigger value="network" className="flex items-center gap-1">
-                      <Network className="h-4 w-4" />
-                      <span className="hidden sm:inline">Network</span>
-                    </TabsTrigger>
-                    <TabsTrigger value="video" className="flex items-center gap-1">
-                      <Video className="h-4 w-4" />
-                      <span className="hidden sm:inline">Video</span>
-                    </TabsTrigger>
-                    <TabsTrigger value="image" className="flex items-center gap-1">
-                      <Image className="h-4 w-4" />
-                      <span className="hidden sm:inline">Image</span>
-                    </TabsTrigger>
-                    <TabsTrigger value="anpr" className="flex items-center gap-1">
-                      <ScanLine className="h-4 w-4" />
-                      <span className="hidden sm:inline">ANPR</span>
-                    </TabsTrigger>
-                    <TabsTrigger value="webhook" className="flex items-center gap-1">
-                      <Webhook className="h-4 w-4" />
-                      <span className="hidden sm:inline">Webhook</span>
-                    </TabsTrigger>
-                  </TabsList>
+            {canScaleTab && (
+              <TabsTrigger
+                value="weighbridge"
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm rounded-lg text-xs sm:text-sm font-semibold transition-all"
+              >
+                <Scale className="h-4 w-4 text-emerald-500" />
+                <span>Weighbridge Indicator</span>
+              </TabsTrigger>
+            )}
 
-                  <div className="mt-6">
-                    <TabsContent value="rtsp">
-                      <RTSPConfigPanel
-                        config={rtspConfig}
-                        onChange={setRTSPConfig}
-                        onSave={saveRTSPConfig}
-                        onTestStream={testRTSPStream}
-                        isLoading={isLoading}
-                        isTesting={isTesting}
-                        deviceIp={selectedDevice?.ipAddress || ''}
-                      />
-                    </TabsContent>
+            {canPrintersTab && (
+              <TabsTrigger
+                value="printers"
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm rounded-lg text-xs sm:text-sm font-semibold transition-all"
+              >
+                <Printer className="h-4 w-4 text-purple-500" />
+                <span>Slip Printers</span>
+              </TabsTrigger>
+            )}
 
-                    <TabsContent value="network">
-                      <NetworkConfigPanel
-                        config={networkConfig}
-                        onChange={setNetworkConfig}
-                        onSave={saveNetworkConfig}
-                        onTest={testConnection}
-                        isLoading={isLoading}
-                        isTesting={isTesting}
-                      />
-                    </TabsContent>
+            {canFtpTab && (
+              <TabsTrigger
+                value="ftp"
+                className="flex-1 flex items-center justify-center gap-2 py-2.5 data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm rounded-lg text-xs sm:text-sm font-semibold transition-all"
+              >
+                <FolderGit2 className="h-4 w-4 text-amber-500" />
+                <span>FTP Server Profiles</span>
+              </TabsTrigger>
+            )}
+          </TabsList>
 
-                    <TabsContent value="video">
-                      <VideoConfigPanel
-                        config={videoConfig}
-                        onChange={setVideoConfig}
-                        onSave={saveVideoConfig}
-                        isLoading={isLoading}
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="image">
-                      <ImageConfigPanel
-                        config={imageConfig}
-                        onChange={setImageConfig}
-                        onSave={saveImageConfig}
-                        isLoading={isLoading}
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="anpr">
-                      <ANPRConfigPanel
-                        config={anprConfig}
-                        onChange={setANPRConfig}
-                        onSave={saveANPRConfig}
-                        isLoading={isLoading}
-                      />
-                    </TabsContent>
-
-                    <TabsContent value="webhook">
-                      <WebhookConfigPanel
-                        config={webhookConfig}
-                        onChange={setWebhookConfig}
-                        onSave={saveWebhookConfig}
-                        onTest={testWebhook}
-                        isLoading={isLoading}
-                        isTesting={isTesting}
-                      />
-                    </TabsContent>
-                  </div>
-                </Tabs>
-              </div>
-
-              {/* Device Actions & Live Stream - Side Panel */}
-              <div className="col-span-12 xl:col-span-4 space-y-6">
-                <LiveStreamViewer
-                  device={selectedDevice}
-                  rtspConfig={rtspConfig}
-                />
-                <DeviceActions
-                  device={selectedDevice}
-                  onReboot={rebootDevice}
-                  onExportConfig={exportDeviceConfig}
-                  onDeleteDevice={deleteDevice}
-                  isLoading={isLoading}
-                />
-              </div>
-            </div>
-          ) : (
-            <Card className="h-[400px] flex items-center justify-center">
-              <CardContent className="text-center">
-                <Camera className="h-16 w-16 mx-auto mb-4 text-muted-foreground/50" />
-                <h3 className="text-lg font-medium text-foreground mb-2">
-                  No Device Selected
-                </h3>
-                <p className="text-muted-foreground">
-                  Select a camera from the list to configure its settings
-                </p>
-              </CardContent>
-            </Card>
+          {canCamerasTab && (
+            <TabsContent value="cameras" className="mt-0 focus-visible:outline-none">
+              <CameraManager />
+            </TabsContent>
           )}
-        </div>
-      </div>
+
+          {canScaleTab && (
+            <TabsContent value="weighbridge" className="mt-0 focus-visible:outline-none">
+              <WeighbridgeScaleManager />
+            </TabsContent>
+          )}
+
+          {canPrintersTab && (
+            <TabsContent value="printers" className="mt-0 focus-visible:outline-none">
+              <PrinterManager />
+            </TabsContent>
+          )}
+
+          {canFtpTab && (
+            <TabsContent value="ftp" className="mt-0 focus-visible:outline-none">
+              <FtpConfigManager />
+            </TabsContent>
+          )}
+        </Tabs>
+      )}
     </div>
   );
 }

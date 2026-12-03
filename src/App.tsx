@@ -13,29 +13,24 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import GateMonitor from "./pages/GateMonitor";
 import Weighbridge from "./pages/Weighbridge";
-import LoadingConsole from "./pages/LoadingConsole";
-import DispatchApproval from "./pages/DispatchApproval";
-import TripManagement from "./pages/TripManagement";
-import TripTracking from "./pages/TripTracking";
-import ExitVerification from "./pages/ExitVerification";
-import IncidentManagement from "./pages/IncidentManagement";
-import CustomerPortal from "./pages/CustomerPortal";
-import DeviceConfig from "./pages/DeviceConfig";
-import DatabaseSetup from "./pages/DatabaseSetup";
-import VehicleManagement from "./pages/VehicleManagement";
-import DriverManagement from "./pages/DriverManagement";
-import TripAnalytics from "./pages/TripAnalytics";
-import FuelManagement from "./pages/FuelManagement";
-import MaintenanceScheduler from "./pages/MaintenanceScheduler";
-import Billing from "./pages/Billing";
-import InventoryManagement from "./pages/InventoryManagement";
 import Reports from "./pages/Reports";
-import AuditLogs from "./pages/AuditLogs";
-import UserManagement from "./pages/UserManagement";
+import DeviceConfig from "./pages/DeviceConfig";
 import CompanySettings from "./pages/CompanySettings";
+import UserManagement from "./pages/UserManagement";
 import NotFound from "./pages/NotFound";
+import MobileLogin from "./pages/mobile/MobileLogin";
+import MobileShell from "./pages/mobile/MobileShell";
+import MobileDashboard from "./pages/mobile/MobileDashboard";
+import MobileGateMonitor from "./pages/mobile/MobileGateMonitor";
+import MobileReports from "./pages/mobile/MobileReports";
+import MobileAlerts from "./pages/mobile/MobileAlerts";
 
 const queryClient = new QueryClient();
+
+const isNativeMobileApp =
+  typeof window !== "undefined" &&
+  (window.location.protocol === "capacitor:" ||
+    Boolean((window as any).Capacitor?.isNativePlatform?.()));
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
@@ -47,39 +42,37 @@ const App = () => (
           <CompanyProvider>
             <Routes>
               {/* Public Auth Route */}
-              <Route path="/login" element={<Login />} />
+              <Route path="/login" element={isNativeMobileApp ? <Navigate to="/mobile/login" replace /> : <Login />} />
+              <Route path="/mobile/login" element={<MobileLogin />} />
 
-              {/* Protected Plant Operational Routes */}
+              {/* Admin-Only Mobile PWA Routes (4 Modules + Real-Time Alerts) */}
+              <Route path="/mobile" element={<MobileShell />}>
+                <Route index element={<MobileDashboard />} />
+                <Route path="gate" element={<MobileGateMonitor />} />
+                <Route path="reports" element={<MobileReports />} />
+                <Route path="alerts" element={<MobileAlerts />} />
+              </Route>
+
+              {/* Protected Operational Routes */}
               <Route
                 path="/*"
                 element={
                   <ProtectedRoute>
                     <Layout>
                       <Routes>
-                        <Route path="/" element={<Dashboard />} />
+                        {/* Core Operations */}
+                        <Route path="/" element={isNativeMobileApp ? <Navigate to="/mobile" replace /> : <Dashboard />} />
                         <Route path="/gate-monitor" element={<GateMonitor />} />
                         <Route path="/weighbridge" element={<Weighbridge />} />
-                        <Route path="/loading" element={<LoadingConsole />} />
-                        <Route path="/dispatch" element={<DispatchApproval />} />
-                        <Route path="/trips" element={<TripManagement />} />
-                        <Route path="/trip-tracking" element={<TripTracking />} />
-                        <Route path="/exit-verification" element={<ExitVerification />} />
-                        <Route path="/incidents" element={<IncidentManagement />} />
-                        <Route path="/audit-logs" element={<AuditLogs />} />
-                        <Route path="/customer-portal" element={<CustomerPortal />} />
-                        <Route path="/database-setup" element={<DatabaseSetup />} />
-                        <Route path="/device-config" element={<DeviceConfig />} />
-                        <Route path="/vehicles" element={<VehicleManagement />} />
-                        <Route path="/drivers" element={<DriverManagement />} />
-                        <Route path="/trip-analytics" element={<TripAnalytics />} />
-                        <Route path="/fuel" element={<FuelManagement />} />
-                        <Route path="/maintenance" element={<MaintenanceScheduler />} />
-                        <Route path="/billing" element={<Billing />} />
-                        <Route path="/inventory" element={<InventoryManagement />} />
                         <Route path="/reports" element={<Reports />} />
-                        <Route path="/users" element={<UserManagement />} />
+
+                        {/* System & Configuration */}
+                        <Route path="/device-config" element={<DeviceConfig />} />
                         <Route path="/settings" element={<CompanySettings />} />
                         <Route path="/company-settings" element={<CompanySettings />} />
+                        <Route path="/users" element={<UserManagement />} />
+
+                        {/* Fallback */}
                         <Route path="*" element={<NotFound />} />
                       </Routes>
                     </Layout>
