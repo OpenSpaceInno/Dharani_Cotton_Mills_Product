@@ -3,7 +3,7 @@ const config = {
   appName: 'Dharani Admin Mobile',
   webDir: 'dist',
   server: {
-    androidScheme: 'http',
+    androidScheme: 'https',
     cleartext: true,
   },
   android: {

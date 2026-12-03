@@ -65,9 +65,9 @@ app.disable('x-powered-by');
 // Trust reverse proxy for HTTPS termination (Coolify / Traefik / Nginx / Cloudflare)
 app.set('trust proxy', 1);
 
-// Configure CORS for localhost, Electron, and explicit configured origins
+// Configure CORS for HTTPS origins, Capacitor HTTPS WebView, and local Electron/localhost
 const allowedOrigins = process.env.CORS_ORIGIN
-  ? process.env.CORS_ORIGIN.split(',').map(s => s.trim())
+  ? process.env.CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean)
   : null;
 
 const corsOptions = {
@@ -75,11 +75,33 @@ const corsOptions = {
     // Allow non-browser / Electron / same-origin requests
     if (!origin || origin === 'null') return callback(null, true);
 
-    if (allowedOrigins && (allowedOrigins.includes('*') || allowedOrigins.includes(origin))) {
+    const isHttpsOrigin = /^https:\/\/[^\s/$.?#].[^\s]*$/i.test(origin);
+    const isLocalOrigin = /^(https?|capacitor|ionic):\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+
+    if (isLocalOrigin) {
       return callback(null, true);
     }
 
-    if (/^(https?|capacitor|ionic):\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    if (allowedOrigins) {
+      if (allowedOrigins.includes('*')) {
+        // Restrict wildcard CORS in production strictly to HTTPS origins
+        if (isHttpsOrigin || !IS_PROD) {
+          return callback(null, true);
+        }
+        return callback(new Error('Only HTTPS origins are allowed by CORS policy'));
+      }
+      const normalizedMatch = allowedOrigins.some((entry) => {
+        if (entry === origin) return true;
+        const cleanHost = entry.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+        return isHttpsOrigin && origin.toLowerCase() === `https://${cleanHost}`.toLowerCase();
+      });
+      if (normalizedMatch) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origin not allowed by CORS policy'));
+    }
+
+    if (isHttpsOrigin) {
       return callback(null, true);
     }
 
@@ -87,7 +109,7 @@ const corsOptions = {
       return callback(null, true);
     }
 
-    return callback(new Error('Origin not allowed by CORS policy'));
+    return callback(new Error('Only HTTPS origins are allowed by CORS policy'));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -117,7 +139,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
   res.setHeader('X-XSS-Protection', '0');
-  if (req.secure) {
+  if (req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
   res.header('Access-Control-Allow-Credentials', 'true');
