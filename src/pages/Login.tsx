@@ -91,11 +91,14 @@ export default function Login() {
         <div className="w-full max-w-md space-y-6">
           <div className="text-center">
             <div className="flex flex-col items-center justify-center mb-4">
-              <img 
-                src={company?.logoUrl || '/logo.png'} 
-                alt="Logo" 
-                className="h-20 w-auto max-w-[220px] object-contain rounded-lg shadow-md mb-3 border border-border/40 p-1.5 bg-card" 
-              />
+              <div className="h-20 w-20 rounded-2xl bg-slate-950 border border-amber-500/30 shadow-md mb-3 p-2 flex items-center justify-center">
+                <img
+                  src="/logo-d-transparent.png"
+                  alt="Dharani Cotton Mills"
+                  className="h-14 w-14 object-contain"
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/logo-icon.png'; }}
+                />
+              </div>
               <h1 className="text-2xl font-bold tracking-tight text-foreground">
                 {company?.firmName || "Dharani Cotton Mills"}
               </h1>

@@ -12,7 +12,7 @@ const defaultCompany: CompanySettings = {
   plantName: 'Plant 1 - Main Yard',
   plantCode: 'PLANT_001',
   tagline: 'Certified Electronic Weighbridge & Industrial Cotton Management',
-  logoUrl: '/logo.png',
+  logoUrl: '/logo-d-transparent.png',
   address: 'Vikarabad',
   city: 'Hyderabad',
   state: 'Telangana',
