@@ -38,11 +38,13 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3001
-      - DB_HOST=database
-      - DB_PORT=3306
+      - DB_HOST=${DB_HOST:-database}
+      - DB_PORT=${DB_PORT:-3306}
       - DB_USER=${DB_USER:-root}
-      - DB_PASSWORD=${DB_PASSWORD:-root}
-      - DB_NAME=${DB_NAME:-rmc_gate_system}
+      - DB_PASSWORD=${DB_PASSWORD:-dharani_db_pass}
+      - DB_NAME=${DB_NAME:-db_prod_dharani}
+      - CLOUD_SYNC_ENABLED=${CLOUD_SYNC_ENABLED:-false}
+      - CLOUD_SYNC_SECRET=${CLOUD_SYNC_SECRET:-Aparna_RMC_Cloud_Sync_Secret_2026!}
       - CORS_ORIGIN=${CORS_ORIGIN:-*}
       - FTP_HOST=${FTP_HOST:-ftp.activitsol.com}
       - FTP_PORT=${FTP_PORT:-2121}
@@ -81,8 +83,8 @@ services:
       --collation-server=utf8mb4_unicode_ci
       --max_connections=500
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-root}
-      MYSQL_DATABASE: ${DB_NAME:-rmc_gate_system}
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-dharani_db_pass}
+      MYSQL_DATABASE: ${DB_NAME:-db_prod_dharani}
     volumes:
       - rmc_mysql_data:/var/lib/mysql
       - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
