@@ -51,24 +51,27 @@ const pool = mysql.createPool({
   keepAliveInitialDelay: 10000
 });
 
-// Test connection
+// Test connection (retries briefly for container DB cold start)
 async function testConnection() {
   const dbName = getSafeDbName();
-  try {
-    // First, create database if it doesn't exist
-    const connection = await poolWithoutDb.getConnection();
-    await connection.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\``);
-    connection.release();
-    
-    // Then test connection to the database
-    const dbConnection = await pool.getConnection();
-    console.log('✅ MySQL Database connected successfully!');
-    dbConnection.release();
-    return true;
-  } catch (error) {
-    console.error('❌ MySQL connection failed:', error.message);
-    return false;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const connection = await poolWithoutDb.getConnection();
+      await connection.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+      connection.release();
+
+      const dbConnection = await pool.getConnection();
+      console.log(`✅ MySQL Database '${dbName}' connected successfully!`);
+      dbConnection.release();
+      return true;
+    } catch (error) {
+      console.error(`❌ MySQL connection attempt ${attempt}/5 failed:`, error.message);
+      if (attempt < 5) {
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
   }
+  return false;
 }
 
 // Initialize database and tables
@@ -76,38 +79,42 @@ async function initializeDatabase() {
   const dbName = getSafeDbName();
   try {
     const connection = await poolWithoutDb.getConnection();
-    
-    // Create database if it doesn't exist
-    await connection.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\``);
-    console.log(`✅ Database '${dbName}' ready`);
-    connection.release();
-    
-    // Now use the database connection pool
-    const dbConnection = await pool.getConnection();
+    try {
+      // Create database if it doesn't exist
+      await connection.query(`CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+      await connection.query(`USE \`${dbName}\``);
+      console.log(`✅ Database '${dbName}' ready`);
 
-    // Check if the users table already exists
-    const [userTables] = await dbConnection.query(
-      "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users'",
-      [dbName]
-    );
+      // Check if the users table already exists
+      const [userTables] = await connection.query(
+        "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users'",
+        [dbName]
+      );
 
-    // If users table is missing, run full schema initialization from init.sql
-    if (userTables.length === 0) {
-      console.log('🔄 Core tables missing. Initializing complete schema from init.sql...');
-      const initSqlPath = path.resolve(__dirname, 'init.sql');
-      if (fs.existsSync(initSqlPath)) {
-        try {
-          let sqlContent = fs.readFileSync(initSqlPath, 'utf8');
-          if (dbName !== 'rmc_gate_system') {
-            sqlContent = sqlContent.replace(/`rmc_gate_system`/g, `\`${dbName}\``);
+      // If users table is missing, run full schema initialization using multipleStatements connection
+      if (userTables.length === 0) {
+        console.log(`🔄 Core tables missing in '${dbName}'. Initializing complete schema from init.sql...`);
+        const initSqlPath = path.resolve(__dirname, 'init.sql');
+        if (fs.existsSync(initSqlPath)) {
+          try {
+            let sqlContent = fs.readFileSync(initSqlPath, 'utf8');
+            sqlContent = sqlContent
+              .replace(/`rmc_gate_system`/g, `\`${dbName}\``)
+              .replace(/CREATE DATABASE[\s\S]*?;/i, '')
+              .replace(/USE\s+`[^`]+`\s*;/gi, '');
+            await connection.query(`USE \`${dbName}\`;\n${sqlContent}`);
+            console.log(`✅ Complete schema & seed data initialized in '${dbName}' from init.sql!`);
+          } catch (sqlErr) {
+            console.error('⚠️ Warning executing init.sql batch:', sqlErr.message);
           }
-          await dbConnection.query(sqlContent);
-          console.log('✅ Complete schema & seed data initialized from init.sql!');
-        } catch (sqlErr) {
-          console.error('⚠️ Warning executing init.sql batch:', sqlErr.message);
         }
       }
+    } finally {
+      connection.release();
     }
+
+    // Now use the operational connection pool
+    const dbConnection = await pool.getConnection();
     
     // Ensure roles table exists
     await dbConnection.query(`

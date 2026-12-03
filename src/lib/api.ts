@@ -16,10 +16,13 @@ export const setCustomServerOrigin = (origin: string) => {
   }
 };
 
-const DEFAULT_CLOUD_ORIGIN = (import.meta.env.VITE_CLOUD_API_URL || 'http://213.210.37.249:3001')
+const DEFAULT_CLOUD_ORIGIN = (
+  import.meta.env.VITE_CLOUD_API_URL || 'https://cqvx5creel6qszofre5h3ofv.213.210.37.249.sslip.io'
+)
   .trim()
   .replace(/\/+$/, '')
   .replace(/\/api$/i, '');
+const FALLBACK_CLOUD_HTTP_ORIGIN = 'http://213.210.37.249:3001';
 const DEFAULT_LAN_ORIGIN = (import.meta.env.VITE_LAN_API_URL || 'http://192.168.0.18:3001')
   .trim()
   .replace(/\/+$/, '')
@@ -67,12 +70,12 @@ export async function resolveNativeServerOrigin(force = false): Promise<string> 
 
   nativeOriginPromise = (async () => {
     let chosen = DEFAULT_CLOUD_ORIGIN;
-    const cloudHasMobile = await probeMobileApiOrigin(DEFAULT_CLOUD_ORIGIN, 2500);
-    if (!cloudHasMobile && DEFAULT_LAN_ORIGIN) {
-      const lanHasMobile = await probeMobileApiOrigin(DEFAULT_LAN_ORIGIN, 2000);
-      if (lanHasMobile) {
-        chosen = DEFAULT_LAN_ORIGIN;
-      }
+    if (await probeMobileApiOrigin(DEFAULT_CLOUD_ORIGIN, 2500)) {
+      chosen = DEFAULT_CLOUD_ORIGIN;
+    } else if (await probeMobileApiOrigin(FALLBACK_CLOUD_HTTP_ORIGIN, 2500)) {
+      chosen = FALLBACK_CLOUD_HTTP_ORIGIN;
+    } else if (DEFAULT_LAN_ORIGIN && (await probeMobileApiOrigin(DEFAULT_LAN_ORIGIN, 2000))) {
+      chosen = DEFAULT_LAN_ORIGIN;
     }
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem(NATIVE_RESOLVED_ORIGIN_KEY, chosen);
