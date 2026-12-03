@@ -9,7 +9,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        VITE_API_URL: /api
+        VITE_API_URL: ${VITE_API_URL:-/api}
     restart: unless-stopped
     expose:
       - "80"
@@ -17,13 +17,6 @@ services:
       - backend
     networks:
       - rmc-network
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.frontend.rule=Host(`${DOMAIN:-localhost}`)"
-      - "traefik.http.routers.frontend.entrypoints=websecure"
-      - "traefik.http.routers.frontend.tls=true"
-      - "traefik.http.routers.frontend.tls.certresolver=letsencrypt"
-      - "traefik.http.services.frontend.loadbalancer.server.port=80"
 
   # ============================================================================
   # 2. BACKEND API SERVICE (Node.js Express + MySQL Client)
@@ -37,6 +30,7 @@ services:
       - "3001"
     environment:
       - NODE_ENV=production
+      - TZ=${TZ:-Asia/Kolkata}
       - PORT=3001
       - DB_HOST=${DB_HOST:-database}
       - DB_PORT=${DB_PORT:-3306}
@@ -48,13 +42,13 @@ services:
       - CORS_ORIGIN=${CORS_ORIGIN:-*}
       - FTP_HOST=${FTP_HOST:-ftp.activitsol.com}
       - FTP_PORT=${FTP_PORT:-2121}
-      - FTP_USER=${FTP_USER:-demo}
+      - FTP_USER=${FTP_USER:-dharani1}
       - FTP_PASSWORD=${FTP_PASSWORD:-Password@123}
-      - FTP_DIR=${FTP_DIR:-/Dharani}
-      - FTP_ENABLED=true
+      - FTP_DIR=${FTP_DIR:-/}
+      - FTP_ENABLED=${FTP_ENABLED:-true}
       - FTP_CAMERA_HOST=${FTP_CAMERA_HOST:-ftp.activitsol.com}
       - FTP_CAMERA_PORT=${FTP_CAMERA_PORT:-2121}
-      - FTP_CAMERA_USER=${FTP_CAMERA_USER:-sarath}
+      - FTP_CAMERA_USER=${FTP_CAMERA_USER:-dharani1}
       - FTP_CAMERA_PASSWORD=${FTP_CAMERA_PASSWORD:-Password@123}
     volumes:
       - rmc_snapshots:/app/public/snapshots
@@ -63,13 +57,6 @@ services:
         condition: service_healthy
     networks:
       - rmc-network
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.backend.rule=Host(`${API_DOMAIN:-api.localhost}`)"
-      - "traefik.http.routers.backend.entrypoints=websecure"
-      - "traefik.http.routers.backend.tls=true"
-      - "traefik.http.routers.backend.tls.certresolver=letsencrypt"
-      - "traefik.http.services.backend.loadbalancer.server.port=3001"
 
   # ============================================================================
   # 3. DATABASE SERVICE (MySQL 8.0 with Persistent Storage & Preloaded Schema)
@@ -83,8 +70,10 @@ services:
       --collation-server=utf8mb4_unicode_ci
       --max_connections=500
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-dharani_db_pass}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${DB_PASSWORD:-dharani_db_pass}}
       MYSQL_DATABASE: ${DB_NAME:-db_prod_dharani}
+      MYSQL_USER: ${MYSQL_APP_USER:-rmc_app}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-dharani_db_pass}
     volumes:
       - rmc_mysql_data:/var/lib/mysql
       - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
@@ -94,7 +83,7 @@ services:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$${MYSQL_ROOT_PASSWORD}"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
       start_period: 30s
     networks:
       rmc-network: {}
@@ -103,34 +92,25 @@ services:
           - rmc-database
 
   # ============================================================================
-  # 4. PHPMYADMIN SERVICE (Web-based Database Management)
+  # 4. PHPMYADMIN SERVICE (Web-based Database Management, Coolify Traefik-routed)
   # ============================================================================
   phpmyadmin:
     image: phpmyadmin:latest
     restart: unless-stopped
     environment:
-      PMA_HOST: database
-      PMA_PORT: 3306
-      PMA_ARBITRARY: 0
+      PMA_HOST: ${PMA_HOST:-database}
+      PMA_PORT: ${PMA_PORT_NUM:-3306}
+      PMA_ARBITRARY: ${PMA_ARBITRARY:-0}
       UPLOAD_LIMIT: 128M
       MEMORY_LIMIT: 256M
       PMA_ABSOLUTE_URI: ${PMA_ABSOLUTE_URI:-}
     expose:
       - "80"
-    ports:
-      - "${PMA_PORT:-8081}:80"
     depends_on:
       database:
         condition: service_healthy
     networks:
       - rmc-network
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.pma.rule=Host(`${PMA_DOMAIN:-pma.localhost}`)"
-      - "traefik.http.routers.pma.entrypoints=websecure"
-      - "traefik.http.routers.pma.tls=true"
-      - "traefik.http.routers.pma.tls.certresolver=letsencrypt"
-      - "traefik.http.services.pma.loadbalancer.server.port=80"
 
 # ==============================================================================
 # Persistent Named Volumes
