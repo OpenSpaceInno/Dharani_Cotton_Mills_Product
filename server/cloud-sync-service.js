@@ -64,7 +64,7 @@ export class CloudSyncService {
     this.remotePort = Number(process.env.REMOTE_DB_PORT) || 3306;
     this.remoteUser = process.env.REMOTE_DB_USER || 'rmc_user';
     this.remotePassword = process.env.REMOTE_DB_PASSWORD || '';
-    this.remoteDatabase = process.env.REMOTE_DB_NAME || 'db_prod_dharani';
+    this.remoteDatabase = process.env.REMOTE_DB_NAME || 'dharani_prod_server';
 
     this.cloudServerUrl = (process.env.CLOUD_SERVER_URL || 'http://213.210.37.249:3001').trim().replace(/\/+$/, '');
     this.cloudSyncSecret = process.env.CLOUD_SYNC_SECRET || '';

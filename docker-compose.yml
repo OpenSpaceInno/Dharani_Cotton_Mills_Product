@@ -36,7 +36,7 @@ services:
       - DB_PORT=${DB_PORT:-3306}
       - DB_USER=${DB_USER:-root}
       - DB_PASSWORD=${DB_PASSWORD:-dharani_db_pass}
-      - DB_NAME=${DB_NAME:-db_prod_dharani}
+      - DB_NAME=${DB_NAME:-dharani_prod_server}
       - CLOUD_SYNC_ENABLED=${CLOUD_SYNC_ENABLED:-false}
       - CLOUD_SYNC_SECRET=${CLOUD_SYNC_SECRET:-Aparna_RMC_Cloud_Sync_Secret_2026!}
       - CORS_ORIGIN=${CORS_ORIGIN:-*}
@@ -71,7 +71,7 @@ services:
       --max_connections=500
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${DB_PASSWORD:-dharani_db_pass}}
-      MYSQL_DATABASE: ${DB_NAME:-db_prod_dharani}
+      MYSQL_DATABASE: ${DB_NAME:-dharani_prod_server}
       MYSQL_USER: ${MYSQL_APP_USER:-rmc_app}
       MYSQL_PASSWORD: ${DB_PASSWORD:-dharani_db_pass}
     volumes:
