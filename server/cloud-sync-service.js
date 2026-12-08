@@ -74,6 +74,7 @@ export class CloudSyncService {
     this.syncBatchSize = Number(process.env.CLOUD_SYNC_BATCH_SIZE) || 200;
     this.maxBatchesPerCycle = Math.max(1, Number(process.env.CLOUD_SYNC_MAX_BATCHES_PER_CYCLE) || 5);
     this.isEnabled = process.env.CLOUD_SYNC_ENABLED !== 'false';
+    this.isPullEnabled = process.env.CLOUD_PULL_ENABLED === 'true';
 
     this.remoteDbPool = null;
     this.directMysqlCooldownUntil = 0;
@@ -534,8 +535,8 @@ export class CloudSyncService {
         }
       }
 
-      // Phase B: Pull Server -> Local updates (e.g. remote Admin edits, user/role updates)
-      if (report.status !== 'offline_queued') {
+      // Phase B: Pull Server -> Local updates (disabled by default until CLOUD_PULL_ENABLED=true)
+      if (this.isPullEnabled && report.status !== 'offline_queued') {
         const pullResult = await this.runPullSync(activeTables);
         report.pull = pullResult;
         if (pullResult && (pullResult.inserted > 0 || pullResult.updated > 0)) {
@@ -684,6 +685,9 @@ export class CloudSyncService {
 
   // Pull Server -> Local changes via Direct Remote MySQL or HTTP /api/sync/pull
   async runPullSync(activeTables) {
+    if (!this.isPullEnabled) {
+      return { status: 'disabled_one_way_only', channel: 'none', inserted: 0, updated: 0, unchanged: 0 };
+    }
     const pullSummary = { status: 'clean', channel: 'none', inserted: 0, updated: 0, unchanged: 0 };
     try {
       const targetPullTables = (this.pullTables || []).filter((t) =>
@@ -1004,6 +1008,7 @@ export class CloudSyncService {
     const [tracking] = await pool.query('SELECT * FROM edge_sync_tracking ORDER BY table_name ASC').catch(() => [[]]);
     return {
       enabled: this.isEnabled,
+      pullEnabled: this.isPullEnabled,
       mode: this.remoteDbPool ? 'direct_mysql' : (this.cloudServerUrl ? 'http_api' : 'none'),
       targetHost: this.remoteHost,
       targetDatabase: this.remoteDatabase,
