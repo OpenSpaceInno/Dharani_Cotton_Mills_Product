@@ -5,11 +5,13 @@ interface SimplePlateDisplayProps {
   plateNumber: string;
   confidence?: number;
   timestamp?: string;
+  source?: string;
+  vehicleOnPlatform?: boolean;
   onManualCapture?: () => void;
   isProcessing?: boolean;
 }
 
-export function SimplePlateDisplay({ plateNumber, timestamp }: SimplePlateDisplayProps) {
+export function SimplePlateDisplay({ plateNumber, timestamp, source, vehicleOnPlatform }: SimplePlateDisplayProps) {
   const hasPlate = Boolean(plateNumber && plateNumber.trim());
   const formattedTime = (() => {
     if (!timestamp) return new Date().toLocaleTimeString();
@@ -28,7 +30,7 @@ export function SimplePlateDisplay({ plateNumber, timestamp }: SimplePlateDispla
           {hasPlate && (
             <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
               <Camera className="h-3 w-3" />
-              ANPR Active
+              {vehicleOnPlatform ? 'Platform 1 Active' : 'Gate / FTP Active'}
             </span>
           )}
         </div>
@@ -59,11 +61,11 @@ export function SimplePlateDisplay({ plateNumber, timestamp }: SimplePlateDispla
 
         {hasPlate ? (
           <p className="text-xs text-muted-foreground text-center font-mono">
-            Plate captured at {formattedTime}
+            Plate captured at {formattedTime}{source ? ` · ${source}` : ''}
           </p>
         ) : (
           <p className="text-xs text-muted-foreground text-center font-mono">
-            No vehicle on weighbridge platform 1 · waiting for vehicle
+            Waiting for Gate / Platform 1 FTP or camera capture
           </p>
         )}
       </CardContent>

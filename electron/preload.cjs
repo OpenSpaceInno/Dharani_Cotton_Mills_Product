@@ -7,5 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   maximize: () => ipcRenderer.send('window-maximize'),
   close: () => ipcRenderer.send('window-close'),
   isMaximized: () => ipcRenderer.invoke('window-is-maximized'),
-  getVersion: () => ipcRenderer.invoke('app-version')
+  getVersion: () => ipcRenderer.invoke('app-version'),
+  getAppMode: () => ipcRenderer.invoke('app-mode'),
+  getRemoteAppUrl: () => ipcRenderer.invoke('remote-app-url')
 });

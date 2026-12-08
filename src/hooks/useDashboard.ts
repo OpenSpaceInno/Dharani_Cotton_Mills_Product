@@ -28,6 +28,15 @@ export interface ProductBreakdownItem {
   netKg: number;
 }
 
+export interface QualityBreakdownItem {
+  grade: string;
+  count: number;
+  completedCount: number;
+  netKg: number;
+  netQtl: number;
+  sharePct: number;
+}
+
 export interface GateScanItem {
   id: string | number;
   event_id?: string;
@@ -86,6 +95,7 @@ export const useDashboard = () => {
 
   const [pendingQueue, setPendingQueue] = useState<PendingQueueItem[]>([]);
   const [productBreakdown, setProductBreakdown] = useState<ProductBreakdownItem[]>([]);
+  const [qualityBreakdown, setQualityBreakdown] = useState<QualityBreakdownItem[]>([]);
   const [recentScans, setRecentScans] = useState<GateScanItem[]>([]);
   const [hourlyData, setHourlyData] = useState<HourlyActivityData[]>([]);
   const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
@@ -133,6 +143,7 @@ export const useDashboard = () => {
 
           setPendingQueue(Array.isArray(res.weighbridge.pendingQueue) ? res.weighbridge.pendingQueue : []);
           setProductBreakdown(Array.isArray(res.weighbridge.productBreakdown) ? res.weighbridge.productBreakdown : []);
+          setQualityBreakdown(Array.isArray(res.weighbridge.qualityBreakdown) ? res.weighbridge.qualityBreakdown : []);
           setRecentTransactions(Array.isArray(res.weighbridge.recentTransactions) ? res.weighbridge.recentTransactions : []);
         }
 
@@ -167,6 +178,7 @@ export const useDashboard = () => {
     scale,
     pendingQueue,
     productBreakdown,
+    qualityBreakdown,
     recentScans,
     hourlyData,
     recentTransactions,

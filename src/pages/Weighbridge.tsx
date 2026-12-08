@@ -52,6 +52,8 @@ export const Weighbridge: React.FC = () => {
     sessions,
     pendingVehicles,
     isCompletedRecord,
+    isHistoricalRecord,
+    isLockedRecord,
     activeSlip,
     autoPrintSlip,
     setAutoPrintSlip,
@@ -100,7 +102,6 @@ export const Weighbridge: React.FC = () => {
       updateFormField('printImages', false);
     }
   }, [canPrintImages, formData.printImages, updateFormField]);
-  const isRecordDisabled = isCompletedRecord;
 
   // Product & Vehicle Type Selection
   const [isCustomProduct, setIsCustomProduct] = useState(false);
@@ -124,6 +125,7 @@ export const Weighbridge: React.FC = () => {
   const [isF5PrintOpen, setIsF5PrintOpen] = useState(false);
   const [adminEditMode, setAdminEditMode] = useState(false);
   const [activeCameraIndex, setActiveCameraIndex] = useState<number | null>(null);
+  const isRecordDisabled = isLockedRecord && !(isAdmin && adminEditMode);
 
   // Ensure non-admin users cannot stay in custom Type/List input mode
   useEffect(() => {
@@ -141,6 +143,11 @@ export const Weighbridge: React.FC = () => {
       fetchAndApplyGateVehicle();
     }
   }, [formData.vehicleRegNo, fetchAndApplyGateVehicle]);
+
+  // Reset Admin Edit lock toggle cleanly whenever navigating or clearing to a different transaction
+  useEffect(() => {
+    setAdminEditMode(false);
+  }, [formData.transactionNo]);
 
   // Reset local form helper flags whenever the form is cleared after Save / New / Close
   useEffect(() => {
@@ -202,24 +209,44 @@ export const Weighbridge: React.FC = () => {
         updateFormField('vehicleRegNo', plate);
         toast({
           title: 'ANPR Plate Fetched',
-          description: `Vehicle ${plate} read from Camera 1 Front ANPR.`,
+          description: `Vehicle ${plate} read from live camera ANPR.`,
         });
         return;
       }
     }
-    // Fallback to latest FTP / Gate camera detection
+    // 1. Check active Platform 1 / FTP Gate detection first
     const res = await fetchAndApplyGateVehicle();
     if (res?.vehicleRegNo) {
       toast({
-        title: 'ANPR Plate Fetched from Gate/FTP',
-        description: `Vehicle ${res.vehicleRegNo} loaded from FTP Camera`,
+        title: 'ANPR Plate Fetched from Platform 1',
+        description: `Vehicle ${res.vehicleRegNo} loaded from Platform 1 camera / FTP`,
       });
-    } else {
-      toast({
-        title: 'No Vehicle on Camera',
-        description: 'Camera 1 ANPR and Gate FTP show no vehicle currently present.',
-      });
+      return;
     }
+
+    // 2. Actively capture sub-stream frame from Platform 1 (cam_scale_1) then Entry Gate (cam_gate_1)
+    for (const camId of ['cam_scale_1', 'cam_gate_1']) {
+      try {
+        const cap = await api.captureCameraAnpr(camId);
+        const topPlate = cap?.detection?.plates?.[0]?.plate;
+        if (cap?.success && topPlate) {
+          const clean = String(topPlate).replace(/\s+/g, '').toUpperCase();
+          updateFormField('vehicleRegNo', clean);
+          toast({
+            title: 'ANPR Plate Captured',
+            description: `Vehicle ${clean} detected via live sub-stream (${camId === 'cam_scale_1' ? 'Platform 1' : 'Gate 1'}).`,
+          });
+          return;
+        }
+      } catch {
+        // Camera unreachable or no plate visible; continue fallback
+      }
+    }
+
+    toast({
+      title: 'No Vehicle on Camera',
+      description: 'Platform 1 camera & FTP show no plate captured yet.',
+    });
   }, [fetchAndApplyGateVehicle, updateFormField, toast]);
 
   const handlePrintF5 = useCallback(() => {
@@ -274,7 +301,7 @@ export const Weighbridge: React.FC = () => {
       return;
     }
     // 1. Latch current scale weight into form state and auto-register pending vehicle
-    const res = await handleGetWeight();
+    const res = await handleGetWeight({ allowAdminOverride: isAdmin && adminEditMode });
     if (!res) return;
 
     // 2. Concurrently capture live frames from active ANPR and IP cameras
@@ -403,7 +430,7 @@ export const Weighbridge: React.FC = () => {
       // F2: Save
       else if (e.key === 'F2') {
         e.preventDefault();
-        if (canOperateScale) handleSave();
+        if (canOperateScale) handleSave({ allowAdminOverride: isAdmin && adminEditMode });
       }
       // F3: Get Weight + Camera Snapshots
       else if (e.key === 'F3') {
@@ -413,7 +440,7 @@ export const Weighbridge: React.FC = () => {
       // F4: Save & Print
       else if (e.key === 'F4') {
         e.preventDefault();
-        if (canOperateScale && canPrintSlip) handleSaveAndPrint();
+        if (canOperateScale && canPrintSlip) handleSaveAndPrint({ allowAdminOverride: isAdmin && adminEditMode });
       }
       // F5: Print
       else if (e.key === 'F5') {
@@ -525,14 +552,39 @@ export const Weighbridge: React.FC = () => {
           <div className="bg-card border border-border rounded-xl p-4 shadow-xs flex flex-col">
             {/* Transaction Navigator Bar: Transaction No / ◀ [ 001 ] ▶ */}
             <div className="flex flex-col items-center justify-center mb-4 pb-3 border-b border-border">
-              <div className="flex items-center gap-2 mb-1.5">
+              <div className="flex items-center gap-2 mb-1.5 flex-wrap justify-center">
                 <span className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
                   Transaction No
                 </span>
-                {isRecordDisabled && (
+                {isAdmin && isLockedRecord && (
                   <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-border text-[10px] font-mono font-bold uppercase tracking-wider">
-                    Completed · Read-Only
+                    {adminEditMode
+                      ? 'Admin Edit Unlocked'
+                      : `${isCompletedRecord ? 'Completed' : 'Historical'} · Locked`}
                   </span>
+                )}
+                {isAdmin && isLockedRecord && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !adminEditMode;
+                      setAdminEditMode(next);
+                      toast({
+                        title: next ? 'Admin Edit Unlocked' : 'Record Re-Locked',
+                        description: next
+                          ? 'You can now modify this completed/historical record and save changes.'
+                          : 'Record editing has been locked again.',
+                      });
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer border ${
+                      adminEditMode
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-primary/10 hover:bg-primary/20 text-primary border-primary/30'
+                    }`}
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>{adminEditMode ? 'Lock Record' : 'Edit Record (Admin)'}</span>
+                  </button>
                 )}
               </div>
               <div className="flex items-center gap-2.5">
@@ -609,7 +661,7 @@ export const Weighbridge: React.FC = () => {
                           handleVehicleBlur(formData.vehicleRegNo);
                         }
                       }}
-                      placeholder="e.g. MH 12 AB 1234"
+                      placeholder={latestGateVehicle?.vehicleRegNo ? 'e.g. TG 15 T 4448' : 'Waiting for Vehicle'}
                       className="w-full px-2.5 py-1.5 bg-background border border-input rounded-md text-foreground font-mono font-bold uppercase focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all text-xs disabled:bg-muted/70 disabled:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-75"
                     />
                   </div>
@@ -895,7 +947,7 @@ export const Weighbridge: React.FC = () => {
                       <option value="Inward">Inward (Farmer Produce)</option>
                       <option value="Outward">Outward (Factory Dispatch)</option>
                       {isRecordDisabled && (
-                        <option value="completed">Completed (Locked)</option>
+                        <option value="completed">{isAdmin ? 'Completed (Locked)' : 'Completed'}</option>
                       )}
                     </select>
                   </div>
@@ -1128,7 +1180,7 @@ export const Weighbridge: React.FC = () => {
                 <span className="font-bold text-xs uppercase tracking-wide text-foreground">
                   Dual-Weighment & Commercial Matrix
                 </span>
-                {isRecordDisabled ? (
+                {isAdmin && isRecordDisabled ? (
                   <span className="text-[10px] bg-slate-500/15 border border-slate-500/30 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded font-mono font-bold">
                     Completed · Locked (Read-Only)
                   </span>
@@ -1140,7 +1192,7 @@ export const Weighbridge: React.FC = () => {
                 )}
               </div>
 
-              {isAdmin && !isRecordDisabled && (
+              {isAdmin && (
                 <div className="flex items-center gap-2">
                   <span className="text-[11px] text-muted-foreground font-medium">Admin Option:</span>
                   <button
@@ -1151,8 +1203,8 @@ export const Weighbridge: React.FC = () => {
                       toast({
                         title: next ? 'Admin Edit Mode: ON' : 'Scale Lock: Active',
                         description: next
-                          ? 'Manual weight entry unlocked for 1st & 2nd weights.'
-                          : 'Weights locked to direct weighbridge scale stream.',
+                          ? 'Manual editing unlocked for weights and completed/historical records.'
+                          : 'Weights and completed records locked.',
                       });
                     }}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
@@ -1160,7 +1212,7 @@ export const Weighbridge: React.FC = () => {
                         ? 'bg-amber-500 text-slate-950 ring-2 ring-amber-400 shadow-xs'
                         : 'bg-muted hover:bg-accent text-foreground border border-border'
                     }`}
-                    title="Admin: Toggle manual weight entry"
+                    title="Admin: Toggle manual & historical record edit access"
                   >
                     <Edit3 className="w-3 h-3" />
                     <span>{adminEditMode ? 'Admin Edit: ON' : 'Admin Edit: OFF'}</span>
@@ -1547,10 +1599,10 @@ export const Weighbridge: React.FC = () => {
               type="button"
               disabled={isRecordDisabled}
               onClick={async () => {
-                await handleSaveAndPrint();
+                await handleSaveAndPrint({ allowAdminOverride: isAdmin && adminEditMode });
               }}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs rounded-lg shadow-2xs transition-all active:scale-95 cursor-pointer"
-              title={isRecordDisabled ? 'Completed record is locked' : 'Save & Print Slip (F4)'}
+              title="Save & Print Slip (F4)"
             >
               Save & Print F4
             </button>
@@ -1563,7 +1615,7 @@ export const Weighbridge: React.FC = () => {
               onClick={handleGetWeightWithSnapshots}
               disabled={isCapturingSnapshots || isRecordDisabled}
               className="px-6 py-2.5 bg-primary hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed text-primary-foreground font-bold text-xs rounded-lg shadow-md ring-2 ring-primary/20 transition-all active:scale-95 cursor-pointer flex items-center gap-1.5"
-              title={isRecordDisabled ? 'Completed record is locked' : 'Capture Scale Weight (F3)'}
+              title="Capture Scale Weight (F3)"
             >
               {isCapturingSnapshots ? (
                 <span>Capturing...</span>
@@ -1579,10 +1631,10 @@ export const Weighbridge: React.FC = () => {
               type="button"
               disabled={isRecordDisabled}
               onClick={async () => {
-                await handleSave();
+                await handleSave({ allowAdminOverride: isAdmin && adminEditMode });
               }}
               className="px-4 py-2 bg-card hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed text-foreground border border-border font-bold text-xs rounded-lg shadow-2xs transition-all active:scale-95 cursor-pointer"
-              title={isRecordDisabled ? 'Completed record is locked' : 'Save Record (F2)'}
+              title="Save Record (F2)"
             >
               <u>S</u>ave F2
             </button>

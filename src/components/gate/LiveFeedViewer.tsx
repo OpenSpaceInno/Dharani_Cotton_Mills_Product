@@ -24,6 +24,8 @@ import {
   HelpCircle
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { getAuthToken } from "@/lib/authStorage";
+import { startSubstreamFrameLoop } from "@/lib/substreamPoller";
 import { useAuth } from "@/contexts/AuthContext";
 import { RTSPConfig } from "@/types/deviceConfig";
 import Hls from 'hls.js';
@@ -55,6 +57,7 @@ export function LiveFeedViewer({
   const [reconnectCount, setReconnectCount] = useState(0);
   const [mjpegKey, setMjpegKey] = useState(() => Date.now());
   const [mjpegLoaded, setMjpegLoaded] = useState(false);
+  const [liveFrameUrl, setLiveFrameUrl] = useState<string>('');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
 
@@ -260,7 +263,7 @@ export function LiveFeedViewer({
           decodeWatchdog = null;
         }
         try {
-          const activeToken = authToken || localStorage.getItem('rmc_auth_token');
+          const activeToken = authToken || getAuthToken();
           const probeRes = await fetch(`/api/cameras/${encodeURIComponent(camera.id)}/snapshot?probe=1`, {
             headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined,
           });
@@ -323,15 +326,39 @@ export function LiveFeedViewer({
     }
   }, [rtspConfig?.hlsProxyUrl, camera.id, feedMode, startSimulation, stopSimulation]);
 
-  // Connect directly to FFmpeg MJPEG stream on mount & token changes (no MediaMTX dependency)
+  const startSimulationRef = useRef(startSimulation);
+  startSimulationRef.current = startSimulation;
+  const stopSimulationRef = useRef(stopSimulation);
+  stopSimulationRef.current = stopSimulation;
+
+  // Connect via 3 FPS sub-stream snapshot poller backed by shared FFmpeg hub (never exhausts HTTP sockets on tab switch)
   useEffect(() => {
+    let stopPoller: (() => void) | null = null;
     if (feedMode === 'rtsp') {
       connectHlsStream();
     } else if (feedMode === 'mjpeg') {
       setMjpegLoaded(false);
-      setMjpegKey(Date.now());
+      setLiveFrameUrl('');
+      stopPoller = startSubstreamFrameLoop({
+        cameraId: camera.id,
+        fps: 3,
+        stream: 'sub',
+        token: authToken,
+        onFrame: (url) => {
+          setLiveFrameUrl(url);
+          setMjpegLoaded(true);
+          stopSimulationRef.current();
+          setStreamStatus('connected');
+        },
+        onError: () => {
+          setMjpegLoaded(false);
+          setStreamStatus('simulated');
+          startSimulationRef.current();
+        },
+      });
     }
     return () => {
+      if (stopPoller) stopPoller();
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -340,11 +367,9 @@ export function LiveFeedViewer({
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
-      if (imgRef.current) {
-        imgRef.current.src = '';
-      }
+      setLiveFrameUrl('');
     };
-  }, [rtspConfig?.hlsProxyUrl, reconnectCount, feedMode, connectHlsStream, authToken]);
+  }, [rtspConfig?.hlsProxyUrl, reconnectCount, feedMode, connectHlsStream, authToken, camera.id, mjpegKey]);
 
   // Activate Simulated Live Preview Feed
   const handleStartSimulation = () => {
@@ -499,29 +524,13 @@ export function LiveFeedViewer({
             />
           )}
 
-          {/* Live FFmpeg MJPEG Relay */}
-          {feedMode === 'mjpeg' && (
+          {/* Live 3 FPS FFmpeg Sub-Stream Display */}
+          {feedMode === 'mjpeg' && liveFrameUrl && (
             <img
-              key={`${mjpegKey}-${authToken || ''}`}
               ref={imgRef}
-              src={`/api/cameras/${encodeURIComponent(camera.id)}/stream.mjpeg?fps=3&t=${mjpegKey}${(() => { const t = authToken || localStorage.getItem('rmc_auth_token'); return t ? `&token=${encodeURIComponent(t)}` : ''; })()}`}
+              src={liveFrameUrl}
               alt={camera.name}
               className={`absolute inset-0 w-full h-full object-contain bg-black transition-opacity duration-200 ${mjpegLoaded ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'}`}
-              onLoad={() => {
-                setMjpegLoaded(true);
-                stopSimulation();
-                setStreamStatus('connected');
-              }}
-              onError={() => {
-                setMjpegLoaded(false);
-                setStreamStatus('simulated');
-                startSimulation();
-                if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-                reconnectTimerRef.current = setTimeout(() => {
-                  setMjpegKey(Date.now());
-                  setReconnectCount(prev => prev + 1);
-                }, 3500);
-              }}
             />
           )}
 
@@ -532,6 +541,8 @@ export function LiveFeedViewer({
               <div className="absolute top-2 left-2 z-20 text-white/90 font-mono text-xs bg-black/70 backdrop-blur-sm px-2.5 py-1 rounded flex items-center gap-2 pointer-events-none">
                 <span className={`h-2 w-2 rounded-full ${streamStatus === 'connected' ? 'bg-emerald-400' : 'bg-sky-400'} animate-pulse`} />
                 <span>{camera.name}</span>
+                <span>•</span>
+                <span className="text-sky-300">3 FPS · SUB</span>
                 <span>•</span>
                 <span>{currentTime}</span>
               </div>

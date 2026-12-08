@@ -16,6 +16,7 @@ import {
 import { WeighbridgeSession } from '@/types/weighbridge';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
+import { useCompany } from '@/contexts/CompanyContext';
 import { 
   ReportFieldConfig, 
   WeighmentReportTransaction, 
@@ -26,6 +27,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { formatToDDMMYYYY, formatToHHMMSS } from '@/utils/dateTimeFormatters';
+import { buildBrandedReportCsv, buildBrandedReportExcel, triggerCsvDownload, triggerExcelDownload } from '@/utils/csvExport';
 
 // Complete list of 47 fields in exact numerical sequence matching Screenshot 1 & 2
 const DEFAULT_47_FIELDS: ReportFieldConfig[] = [
@@ -89,6 +91,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
   onClose,
 }) => {
   const { toast } = useToast();
+  const { company } = useCompany();
 
   // 1. Fields State (all 47 fields initialized)
   const [fields, setFields] = useState<ReportFieldConfig[]>(DEFAULT_47_FIELDS);
@@ -281,7 +284,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     }
   };
 
-  const handleExportCSV = async () => {
+  const handleExportReport = async (format: 'excel' | 'csv' = 'excel') => {
     let dataToExport = searchResults;
     if (dataToExport.length === 0) {
       try {
@@ -309,36 +312,44 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
 
     const fieldsToExport = activeSelectedFields.length > 0 ? activeSelectedFields : fields.filter((f) => f.isSelected);
     const resolvedFields = fieldsToExport.length > 0 ? fieldsToExport : fields;
-    const headers = resolvedFields.map((f) => `"${f.fieldName.replace(/"/g, '""')}"`);
+    const headers = resolvedFields.map((f) => f.fieldName);
 
-    const rows = dataToExport.map((row) => {
-      return resolvedFields.map((f) => {
-        const val = (row as any)[f.fieldKey];
-        if (val === undefined || val === null) return '""';
-        return `"${String(val).replace(/"/g, '""')}"`;
-      }).join(',');
-    });
+    const rows = dataToExport.map((row) =>
+      resolvedFields.map((f) => (row as any)[f.fieldKey] ?? '')
+    );
 
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const fromStr = filterParams.dateFrom || 'start';
-    const toStr = filterParams.dateTo || 'end';
-    link.download = `weighment_report_${fromStr}_to_${toStr}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const filterParts: string[] = [];
+    if (filterParams.partyName) filterParts.push(`Party: ${filterParams.partyName}`);
+    if (filterParams.product) filterParts.push(`Commodity: ${filterParams.product}`);
+    if (filterParams.status) filterParts.push(`Status: ${filterParams.status}`);
+    if (filterParams.vehicleNo) filterParts.push(`Vehicle: ${filterParams.vehicleNo}`);
+
+    const options = {
+      reportTitle: 'Weighment Report',
+      dateFrom: filterParams.dateFrom,
+      dateTo: filterParams.dateTo,
+      filterSummary: filterParts.join(' | '),
+      headers,
+      rows,
+      companyName: company?.firmName || company?.companyName,
+    };
+
+    const fromStr = formatToDDMMYYYY(filterParams.dateFrom) || filterParams.dateFrom || 'start';
+    const toStr = formatToDDMMYYYY(filterParams.dateTo) || filterParams.dateTo || 'end';
+    const baseName = `Dharani_Weighment_Report_${fromStr}_to_${toStr}`;
+    if (format === 'excel') {
+      triggerExcelDownload(buildBrandedReportExcel(options), `${baseName}.xls`);
+    } else {
+      triggerCsvDownload(buildBrandedReportCsv(options), `${baseName}.csv`);
+    }
 
     toast({
-      title: 'CSV Export Successful',
-      description: `Downloaded ${dataToExport.length} weighment records in CSV format.`,
+      title: `${format === 'excel' ? 'Excel' : 'CSV'} Export Successful`,
+      description: `Downloaded ${dataToExport.length} weighment records with centered DHARANI COTTON MILLS branding.`,
     });
   };
 
-  const handleExportPartyTotalsCSV = () => {
+  const handleExportPartyTotalsReport = (format: 'excel' | 'csv' = 'excel') => {
     if (!partyTotalsData || !partyTotalsData.partyTotals.length) {
       toast({
         title: 'No Data to Export',
@@ -348,37 +359,44 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
       return;
     }
 
-    const headers = ['Party Name', 'Total Trips', 'Total Net Weight (kg)', 'Total Final Weight (kg)', 'Total Amount (₹)'];
+    const headers = ['Party Name', 'Total Trips', 'Total Net Weight (kg)', 'Total Final Weight (kg)', 'Total Amount (INR)'];
     const rows = partyTotalsData.partyTotals.map((pt) => [
-      `"${(pt.partyName || '').replace(/"/g, '""')}"`,
+      pt.partyName || '',
       pt.totalTransactions,
       pt.totalNetWeight,
       pt.totalFinalWeight,
-      pt.totalAmount
-    ].join(','));
+      pt.totalAmount,
+    ]);
 
     const summaryRow = [
-      '"GRAND TOTAL"',
+      'GRAND TOTAL',
       partyTotalsData.grandTotals.totalTransactions,
       partyTotalsData.grandTotals.totalNetWeight,
       partyTotalsData.grandTotals.totalFinalWeight,
-      partyTotalsData.grandTotals.totalAmount
-    ].join(',');
+      partyTotalsData.grandTotals.totalAmount,
+    ];
 
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows, summaryRow].join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `party_totals_summary_${filterParams.dateFrom || 'start'}_to_${filterParams.dateTo || 'end'}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const options = {
+      reportTitle: 'Party Totals Summary Report',
+      dateFrom: filterParams.dateFrom,
+      dateTo: filterParams.dateTo,
+      headers,
+      rows: [...rows, summaryRow],
+      companyName: company?.firmName || company?.companyName,
+    };
+
+    const fromStr = formatToDDMMYYYY(filterParams.dateFrom) || filterParams.dateFrom || 'start';
+    const toStr = formatToDDMMYYYY(filterParams.dateTo) || filterParams.dateTo || 'end';
+    const baseName = `Dharani_Party_Totals_${fromStr}_to_${toStr}`;
+    if (format === 'excel') {
+      triggerExcelDownload(buildBrandedReportExcel(options), `${baseName}.xls`);
+    } else {
+      triggerCsvDownload(buildBrandedReportCsv(options), `${baseName}.csv`);
+    }
 
     toast({
       title: 'Party Totals Exported',
-      description: `Downloaded summary for ${partyTotalsData.partyTotals.length} parties in CSV format.`,
+      description: `Downloaded summary for ${partyTotalsData.partyTotals.length} parties with centered DHARANI COTTON MILLS branding.`,
     });
   };
 
@@ -773,12 +791,20 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                   </Button>
                   <Button
                     variant="outline"
-                    onClick={handleExportCSV}
+                    onClick={() => handleExportReport('excel')}
                     className="font-bold h-7 px-3 text-xs border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-                    title="Export searched weighment records to CSV file"
+                    title="Export Excel (.xls) with centered bold DHARANI COTTON MILLS header"
                   >
                     <Download className="w-3.5 h-3.5 mr-1 text-emerald-600" />
-                    <span>Export CSV</span>
+                    <span>Export Excel</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => handleExportReport('csv')}
+                    className="font-bold h-7 px-2 text-xs border-slate-300 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    title="Export raw CSV"
+                  >
+                    <span>CSV</span>
                   </Button>
                   <Button
                     variant="outline"
@@ -871,15 +897,25 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
             ) : null}
 
             <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleExportPartyTotalsCSV}
-                className="text-xs h-7 border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-              >
-                <Download className="w-3.5 h-3.5 mr-1 text-emerald-600" />
-                <span>Export Party Totals CSV</span>
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleExportPartyTotalsReport('excel')}
+                  className="text-xs h-7 border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                >
+                  <Download className="w-3.5 h-3.5 mr-1 text-emerald-600" />
+                  <span>Export Party Excel</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleExportPartyTotalsReport('csv')}
+                  className="text-xs h-7 px-2"
+                >
+                  <span>CSV</span>
+                </Button>
+              </div>
               <Button size="sm" variant="outline" onClick={() => setIsPartyTotalOpen(false)} className="text-xs h-7">
                 Close
               </Button>

@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { useCompany } from '@/contexts/CompanyContext';
 import { isAdminMobileEligible } from '@/types/auth';
-import { Lock, User as UserIcon, Eye, EyeOff, ShieldAlert, ArrowRight } from 'lucide-react';
+import { Lock, User as UserIcon, Eye, EyeOff, ShieldAlert, ArrowRight, Globe } from 'lucide-react';
+import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -58,9 +59,6 @@ export default function MobileLogin() {
           <h1 className="text-xl font-bold tracking-wide text-amber-400 uppercase">
             {company?.companyName || 'Dharani Cotton Mills'}
           </h1>
-          <p className="text-xs text-slate-400">
-            Executive Mobile Access • Dashboard, Gate Monitor, Reports &amp; Alerts
-          </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-xl">
@@ -115,9 +113,14 @@ export default function MobileLogin() {
             disabled={submitting || isLoading}
             className="w-full h-11 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm rounded-xl"
           >
-            <span>{submitting ? 'Signing In...' : 'Sign In to Admin Mobile'}</span>
+            <span>{submitting ? 'Signing In...' : 'Sign In'}</span>
             <ArrowRight className="h-4 w-4 ml-2" />
           </Button>
+
+          <div className="pt-2 border-t border-slate-800/80 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+            <Globe className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">Server: {api.getOrigin() || 'Cloud Server'}</span>
+          </div>
         </form>
       </div>
     </div>

@@ -1,14 +1,23 @@
-import React, { useEffect, useState, useCallback, createContext, useContext } from 'react';
+import React, { useEffect, useState, useCallback, useRef, createContext, useContext } from 'react';
 import { Outlet, NavLink, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { useCompany } from '@/contexts/CompanyContext';
 import { isAdminMobileEligible } from '@/types/auth';
 import { api } from '@/lib/api';
+
+declare global {
+  interface Window {
+    DharaniNativeNotifier?: {
+      hasNotificationPermission: () => boolean;
+      requestNotificationPermission: () => void;
+      showVehicleNotification: (alertId: string, title: string, body: string, direction: string) => void;
+    };
+  }
+}
 import {
   LayoutDashboard,
   Camera,
   FileText,
-  Bell,
   LogOut,
   Download,
   ShieldAlert,
@@ -70,9 +79,15 @@ export default function MobileShell() {
   const [bannerAlert, setBannerAlert] = useState<MobileLiveAlert | null>(null);
   const [alertCounter, setAlertCounter] = useState(0);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
-  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
-    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
-  );
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined') return 'unsupported';
+    if (window.DharaniNativeNotifier) {
+      return window.DharaniNativeNotifier.hasNotificationPermission() ? 'granted' : 'default';
+    }
+    return 'Notification' in window ? Notification.permission : 'unsupported';
+  });
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+  const alertsSeededRef = useRef(false);
 
   // Capture Android/Chrome PWA install prompt
   useEffect(() => {
@@ -92,6 +107,18 @@ export default function MobileShell() {
   };
 
   const requestPushPermission = useCallback(async () => {
+    if (typeof window !== 'undefined' && window.DharaniNativeNotifier) {
+      window.DharaniNativeNotifier.requestNotificationPermission();
+      setTimeout(() => {
+        const granted = window.DharaniNativeNotifier?.hasNotificationPermission() ?? false;
+        setNotifPerm(granted ? 'granted' : 'default');
+        if (granted) {
+          toast.success('Native Android vehicle alerts enabled!');
+        }
+      }, 600);
+      return;
+    }
+
     if (typeof window === 'undefined' || !('Notification' in window)) {
       toast.error('Browser notifications are not supported on this device.');
       return;
@@ -102,6 +129,61 @@ export default function MobileShell() {
       toast.success('Real-time IN/OUT device alerts enabled!');
     } else {
       toast.warning('Notification permission denied in browser settings.');
+    }
+  }, []);
+
+  const deliverIncomingAlert = useCallback((alert: MobileLiveAlert) => {
+    if (!alert?.id) return;
+    if (seenAlertIdsRef.current.has(alert.id)) return;
+    seenAlertIdsRef.current.add(alert.id);
+    if (seenAlertIdsRef.current.size > 300) {
+      const oldest = seenAlertIdsRef.current.values().next().value;
+      if (oldest) seenAlertIdsRef.current.delete(oldest);
+    }
+
+    setLatestAlert(alert);
+    setBannerAlert(alert);
+    setUnreadCount((prev) => prev + 1);
+    setAlertCounter((prev) => prev + 1);
+
+    // Vibrate mobile phone cleanly if supported
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(alert.direction === 'IN' ? [160, 80, 160] : [250]);
+    }
+
+    const title = `${alert.direction === 'IN' ? '🚚 VEHICLE IN' : '✅ VEHICLE OUT'} • ${alert.vehicleRegNo}`;
+    const bodyParts = [
+      alert.details || `${alert.vehicleRegNo} (${alert.source || 'Gate Monitor'})`,
+      alert.weightKg != null ? `${Number(alert.weightKg).toLocaleString('en-IN')} kg` : null,
+      alert.partyName || null,
+    ].filter(Boolean);
+    const body = bodyParts.join(' • ');
+
+    // Prefer native Android notification bridge when running inside Capacitor APK
+    if (typeof window !== 'undefined' && window.DharaniNativeNotifier) {
+      const granted = window.DharaniNativeNotifier.hasNotificationPermission();
+      setNotifPerm(granted ? 'granted' : 'default');
+      if (granted) {
+        window.DharaniNativeNotifier.showVehicleNotification(alert.id, title, body, alert.direction);
+      }
+      return;
+    }
+
+    // Fallback to OS / Service Worker notification in desktop or mobile browser
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      if (navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.ready.then((reg) => {
+          reg.showNotification(title, {
+            body,
+            icon: '/logo-d-transparent.png',
+            badge: '/logo-d-transparent.png',
+            tag: alert.id,
+            data: { url: '/mobile/alerts' },
+          }).catch(() => {});
+        });
+      } else {
+        new Notification(title, { body, icon: '/logo-d-transparent.png', tag: alert.id });
+      }
     }
   }, []);
 
@@ -122,34 +204,7 @@ export default function MobileShell() {
     es.addEventListener('vehicle_alert', (evt) => {
       try {
         const alert: MobileLiveAlert = JSON.parse((evt as MessageEvent).data);
-        setLatestAlert(alert);
-        setBannerAlert(alert);
-        setUnreadCount((prev) => prev + 1);
-        setAlertCounter((prev) => prev + 1);
-
-        // Vibrate mobile phone cleanly if supported
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate(alert.direction === 'IN' ? [160, 80, 160] : [250]);
-        }
-
-        // Trigger OS / Service Worker notification when permission is granted
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-          const title = `${alert.direction === 'IN' ? '🚚 VEHICLE IN' : '✅ VEHICLE OUT'} • ${alert.vehicleRegNo}`;
-          const body = alert.details || `${alert.vehicleRegNo} (${alert.source || 'Gate Monitor'})`;
-          if (navigator.serviceWorker?.controller) {
-            navigator.serviceWorker.ready.then((reg) => {
-              reg.showNotification(title, {
-                body,
-                icon: '/logo-d-transparent.png',
-                badge: '/logo-d-transparent.png',
-                tag: alert.id,
-                data: { url: '/mobile/alerts' },
-              }).catch(() => {});
-            });
-          } else {
-            new Notification(title, { body, icon: '/logo-d-transparent.png' });
-          }
-        }
+        deliverIncomingAlert(alert);
       } catch {}
     });
 
@@ -161,7 +216,60 @@ export default function MobileShell() {
       es.close();
       setLiveConnected(false);
     };
-  }, [isAuthenticated, token, user, role]);
+  }, [isAuthenticated, token, user, role, deliverIncomingAlert]);
+
+  // Seed existing alerts without replaying history, then catch missed IN/OUT alerts on resume or SSE drop
+  useEffect(() => {
+    if (!isAuthenticated || !token || !isAdminMobileEligible(user, role)) {
+      alertsSeededRef.current = false;
+      seenAlertIdsRef.current.clear();
+      return;
+    }
+
+    let cancelled = false;
+    const syncAlerts = async () => {
+      try {
+        const res = await api.getMobileAlerts('ALL');
+        if (cancelled || !Array.isArray(res?.alerts)) return;
+
+        if (!alertsSeededRef.current) {
+          res.alerts.forEach((a) => {
+            if (a?.id) seenAlertIdsRef.current.add(a.id);
+          });
+          alertsSeededRef.current = true;
+          return;
+        }
+
+        const unseen = res.alerts.filter((a) => a?.id && !seenAlertIdsRef.current.has(a.id));
+        if (unseen.length > 0) {
+          // Deliver up to 3 most recent unseen events in chronological order
+          unseen
+            .slice(0, 3)
+            .reverse()
+            .forEach((a) => deliverIncomingAlert(a));
+          // Mark any older overflow alerts seen to avoid stale flood
+          unseen.slice(3).forEach((a) => seenAlertIdsRef.current.add(a.id));
+        }
+      } catch {
+        // Ignore transient network errors on background sync
+      }
+    };
+
+    syncAlerts();
+    const pollTimer = setInterval(syncAlerts, 12000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        syncAlerts();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isAuthenticated, token, user, role, deliverIncomingAlert]);
 
   // Auto-hide slide-down banner after 6.5 seconds
   useEffect(() => {
@@ -240,7 +348,7 @@ export default function MobileShell() {
               </div>
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
                 <span className={`w-1.5 h-1.5 rounded-full ${liveConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                <span>{liveConnected ? 'LIVE STREAM' : 'SYNCING...'}</span>
+                <span>Welcome</span>
                 <span>•</span>
                 <span className="text-amber-400 font-medium truncate">{user?.name || 'Admin'}</span>
               </div>
@@ -275,7 +383,7 @@ export default function MobileShell() {
           <div
             onClick={() => {
               setBannerAlert(null);
-              navigate('/mobile/alerts');
+              navigate('/mobile/gate');
             }}
             className={`mx-3 mt-2.5 p-3 rounded-xl border shadow-lg cursor-pointer transition-all ${
               bannerAlert.direction === 'IN'
@@ -317,8 +425,8 @@ export default function MobileShell() {
           <Outlet />
         </main>
 
-        {/* Fixed 4-Tab Bottom Navigation */}
-        <nav className="fixed bottom-0 left-0 right-0 max-w-lg mx-auto z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-4 px-1.5 py-1.5">
+        {/* Fixed 3-Tab Bottom Navigation (Alerts hidden per request) */}
+        <nav className="fixed bottom-0 left-0 right-0 max-w-lg mx-auto z-30 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-3 px-2 py-1.5">
           <NavLink
             to="/mobile"
             end
@@ -341,7 +449,7 @@ export default function MobileShell() {
             }
           >
             <Camera className="h-5 w-5 mb-0.5" />
-            <span>Gate</span>
+            <span>On-Site</span>
           </NavLink>
 
           <NavLink
@@ -354,24 +462,6 @@ export default function MobileShell() {
           >
             <FileText className="h-5 w-5 mb-0.5" />
             <span>Reports</span>
-          </NavLink>
-
-          <NavLink
-            to="/mobile/alerts"
-            onClick={() => setUnreadCount(0)}
-            className={({ isActive }) =>
-              `relative flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-medium transition ${
-                isActive ? 'bg-amber-500/15 text-amber-400 font-bold' : 'text-slate-400'
-              }`
-            }
-          >
-            {unreadCount > 0 && (
-              <span className="absolute top-1 right-4 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
-                {unreadCount > 99 ? '99+' : unreadCount}
-              </span>
-            )}
-            <Bell className="h-5 w-5 mb-0.5" />
-            <span>Alerts</span>
           </NavLink>
         </nav>
       </div>

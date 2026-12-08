@@ -40,14 +40,17 @@ import { useToast } from "@/hooks/use-toast";
 import { api } from "@/lib/api";
 import { IndustrialWeighSlipModal } from "@/components/weighbridge/IndustrialWeighSlipModal";
 import { WeighSlip, WeighbridgeSession } from "@/types/weighbridge";
-import { useNavigate } from "react-router-dom";
+import { QUALITY_GRADES } from "@/constants/products";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { formatToDDMMYYYY, formatToHHMMSS, formatReportDateTime } from "@/utils/dateTimeFormatters";
+import { buildBrandedReportCsv, buildBrandedReportExcel, triggerCsvDownload, triggerExcelDownload } from "@/utils/csvExport";
 
 export default function Reports() {
   const { role, user, isLoading: authLoading, hasPermission } = useAuth();
   const { company } = useCompany();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const isSuperAdmin = isSuperAdminRole(user, role);
   const canExportReports = isSuperAdmin || hasPermission("reports:export");
@@ -56,6 +59,7 @@ export default function Reports() {
   const canTabTrips = isSuperAdmin || hasPermission("reports:tab_trips");
   const canTabLedger = isSuperAdmin || hasPermission("reports:tab_ledger");
   const canTabCommodities = isSuperAdmin || hasPermission("reports:tab_commodities");
+  const canTabQuality = isSuperAdmin || canTabCommodities || hasPermission("reports:tab_register");
 
   // Role Security Check: Strictly Super Admin, or permitted by role modules / permissions
   const isAdmin =
@@ -70,10 +74,15 @@ export default function Reports() {
 
   // Active Tab State
   const [currentTab, setCurrentTab] = useState<string>(() => {
+    const paramTab = searchParams.get("tab");
+    if (paramTab && ["register", "vehicleTrips", "partyLedger", "commodities", "quality"].includes(paramTab)) {
+      return paramTab;
+    }
     if (canTabRegister) return "register";
     if (canTabTrips) return "vehicleTrips";
     if (canTabLedger) return "partyLedger";
     if (canTabCommodities) return "commodities";
+    if (canTabQuality) return "quality";
     return "register";
   });
 
@@ -83,21 +92,29 @@ export default function Reports() {
       vehicleTrips: canTabTrips,
       partyLedger: canTabLedger,
       commodities: canTabCommodities,
+      quality: canTabQuality,
     };
     if (!allowedTabs[currentTab]) {
-      const firstAllowed = (["register", "vehicleTrips", "partyLedger", "commodities"] as const).find(t => allowedTabs[t]);
+      const firstAllowed = (["register", "vehicleTrips", "partyLedger", "commodities", "quality"] as const).find(t => allowedTabs[t]);
       if (firstAllowed) setCurrentTab(firstAllowed);
     }
-  }, [currentTab, canTabRegister, canTabTrips, canTabLedger, canTabCommodities]);
+  }, [currentTab, canTabRegister, canTabTrips, canTabLedger, canTabCommodities, canTabQuality]);
 
-  // Filter States
-  const getTodayISO = () => new Date().toISOString().split("T")[0];
+  // Filter States (local calendar dates so IST midnight never shifts to previous UTC day)
+  const formatLocalISODate = (d: Date) => {
+    const yr = d.getFullYear();
+    const mo = String(d.getMonth() + 1).padStart(2, "0");
+    const da = String(d.getDate()).padStart(2, "0");
+    return `${yr}-${mo}-${da}`;
+  };
+  const getTodayISO = () => formatLocalISODate(new Date());
   const [dateFrom, setDateFrom] = useState<string>(getTodayISO());
   const [dateTo, setDateTo] = useState<string>(getTodayISO());
   const [activeDatePreset, setActiveDatePreset] = useState<string>("today");
 
   const [selectedParty, setSelectedParty] = useState<string>("all");
   const [selectedMaterial, setSelectedMaterial] = useState<string>("all");
+  const [selectedQuality, setSelectedQuality] = useState<string>(() => searchParams.get("quality") || "all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [vehicleQuery, setVehicleQuery] = useState<string>("");
 
@@ -106,10 +123,12 @@ export default function Reports() {
     parties: string[];
     products: string[];
     statuses: string[];
+    qualities: string[];
   }>({
     parties: [],
     products: [],
     statuses: ["completed", "pending_2nd_weight", "cancelled"],
+    qualities: [...QUALITY_GRADES],
   });
 
   // Data States
@@ -123,7 +142,7 @@ export default function Reports() {
   const applyDatePreset = (preset: "today" | "yesterday" | "week" | "month" | "all") => {
     setActiveDatePreset(preset);
     const today = new Date();
-    const toDateStr = today.toISOString().split("T")[0];
+    const toDateStr = formatLocalISODate(today);
 
     if (preset === "today") {
       setDateFrom(toDateStr);
@@ -131,17 +150,17 @@ export default function Reports() {
     } else if (preset === "yesterday") {
       const yest = new Date();
       yest.setDate(yest.getDate() - 1);
-      const yestStr = yest.toISOString().split("T")[0];
+      const yestStr = formatLocalISODate(yest);
       setDateFrom(yestStr);
       setDateTo(yestStr);
     } else if (preset === "week") {
       const weekAgo = new Date();
       weekAgo.setDate(weekAgo.getDate() - 7);
-      setDateFrom(weekAgo.toISOString().split("T")[0]);
+      setDateFrom(formatLocalISODate(weekAgo));
       setDateTo(toDateStr);
     } else if (preset === "month") {
       const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-      setDateFrom(monthStart.toISOString().split("T")[0]);
+      setDateFrom(formatLocalISODate(monthStart));
       setDateTo(toDateStr);
     } else if (preset === "all") {
       setDateFrom("2024-01-01");
@@ -159,6 +178,7 @@ export default function Reports() {
             parties: (opts.parties || []).filter((p: any) => typeof p === 'string' && p.trim() !== ''),
             products: (opts.products || []).filter((p: any) => typeof p === 'string' && p.trim() !== ''),
             statuses: (opts.statuses || []).filter((s: any) => typeof s === 'string' && s.trim() !== ''),
+            qualities: Array.from(new Set([...QUALITY_GRADES, ...((opts.qualities || []).filter((q: any) => typeof q === 'string' && q.trim() !== ''))])),
           });
         }
       })
@@ -175,6 +195,7 @@ export default function Reports() {
       if (dateTo) params.dateTo = dateTo;
       if (selectedParty && selectedParty !== "all") params.partyName = selectedParty;
       if (selectedMaterial && selectedMaterial !== "all") params.material = selectedMaterial;
+      if (selectedQuality && selectedQuality !== "all") params.quality = selectedQuality;
       if (selectedStatus && selectedStatus !== "all") params.status = selectedStatus;
       if (vehicleQuery.trim()) params.vehicleNo = vehicleQuery.trim();
 
@@ -211,7 +232,7 @@ export default function Reports() {
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, dateFrom, dateTo, selectedParty, selectedMaterial, selectedStatus, vehicleQuery, toast]);
+  }, [isAdmin, dateFrom, dateTo, selectedParty, selectedMaterial, selectedQuality, selectedStatus, vehicleQuery, toast]);
 
   useEffect(() => {
     fetchReportData();
@@ -334,6 +355,12 @@ export default function Reports() {
     let pendingCount = 0;
     const uniqueParties = new Set<string>();
     const commodityMap: Record<string, { count: number; netKg: number }> = {};
+    const qualityMap: Record<string, { count: number; completedCount: number; grossKg: number; tareKg: number; netKg: number; charges: number }> = {
+      'Grade A': { count: 0, completedCount: 0, grossKg: 0, tareKg: 0, netKg: 0, charges: 0 },
+      'Grade B': { count: 0, completedCount: 0, grossKg: 0, tareKg: 0, netKg: 0, charges: 0 },
+      'Grade C': { count: 0, completedCount: 0, grossKg: 0, tareKg: 0, netKg: 0, charges: 0 },
+      'Grade D': { count: 0, completedCount: 0, grossKg: 0, tareKg: 0, netKg: 0, charges: 0 },
+    };
 
     records.forEach((r) => {
       const gross = Number(r.FWeight ?? r.fWeight ?? r.gross_weight ?? r.first_weight ?? 0);
@@ -359,6 +386,19 @@ export default function Reports() {
       }
       commodityMap[mat].count++;
       commodityMap[mat].netKg += net;
+
+      const grade = String(r.Quality || r.quality || '').trim() || 'Unspecified';
+      if (!qualityMap[grade]) {
+        qualityMap[grade] = { count: 0, completedCount: 0, grossKg: 0, tareKg: 0, netKg: 0, charges: 0 };
+      }
+      qualityMap[grade].count++;
+      if (st === "completed" || (gross > 0 && tare > 0)) {
+        qualityMap[grade].completedCount++;
+      }
+      qualityMap[grade].grossKg += gross;
+      qualityMap[grade].tareKg += tare;
+      qualityMap[grade].netKg += net;
+      qualityMap[grade].charges += charge;
     });
 
     const commodityList = Object.entries(commodityMap).map(([material, data]) => ({
@@ -367,6 +407,20 @@ export default function Reports() {
       netMT: Number((data.netKg / 1000).toFixed(2)),
       percentage: totalNetKg > 0 ? Math.round((data.netKg / totalNetKg) * 100) : 0,
     })).sort((a, b) => b.netMT - a.netMT);
+
+    const qualityList = Object.entries(qualityMap)
+      .filter(([grade, data]) => QUALITY_GRADES.includes(grade) || data.count > 0)
+      .map(([grade, data]) => ({
+        grade,
+        count: data.count,
+        completedCount: data.completedCount,
+        grossQtl: Number((data.grossKg / 100).toFixed(2)),
+        tareQtl: Number((data.tareKg / 100).toFixed(2)),
+        netKg: data.netKg,
+        netQtl: Number((data.netKg / 100).toFixed(2)),
+        charges: data.charges,
+        percentage: totalNetKg > 0 ? Math.round((data.netKg / totalNetKg) * 100) : 0,
+      }));
 
     return {
       totalTransactions,
@@ -378,11 +432,83 @@ export default function Reports() {
       totalCharges,
       uniquePartiesCount: uniqueParties.size,
       commodityList,
+      qualityList,
     };
   }, [records]);
 
-  // CSV Export Handler with strict DD-MM-YYYY format and vehicle trip tracking
-  const handleExportCSV = () => {
+  // Export Helper & Handler with DHARANI COTTON MILLS centered big/bold branding + Date Range Header
+  const downloadBrandedReport = (
+    reportLabel: string,
+    headers: string[],
+    rows: Array<Array<string | number>>,
+    fileNamePrefix: string,
+    format: "excel" | "csv" = "excel"
+  ) => {
+    const filterParts: string[] = [];
+    if (selectedParty !== "all") filterParts.push(`Party: ${selectedParty}`);
+    if (selectedMaterial !== "all") filterParts.push(`Commodity: ${selectedMaterial}`);
+    if (selectedQuality !== "all") filterParts.push(`Quality: ${selectedQuality}`);
+    if (selectedStatus !== "all") filterParts.push(`Status: ${selectedStatus}`);
+    if (vehicleQuery.trim()) filterParts.push(`Vehicle: ${vehicleQuery.trim().toUpperCase()}`);
+
+    const options = {
+      reportTitle: reportLabel,
+      dateFrom,
+      dateTo,
+      filterSummary: filterParts.join(" | "),
+      headers,
+      rows,
+      companyName: company?.firmName || company?.companyName,
+    };
+    const baseName = `${fileNamePrefix}_${formatToDDMMYYYY(dateFrom)}_to_${formatToDDMMYYYY(dateTo)}`;
+
+    if (format === "excel") {
+      triggerExcelDownload(buildBrandedReportExcel(options), `${baseName}.xls`);
+    } else {
+      triggerCsvDownload(buildBrandedReportCsv(options), `${baseName}.csv`);
+    }
+  };
+
+  const handleExportReport = (format: "excel" | "csv" = "excel") => {
+    if (currentTab === "quality") {
+      if (summary.qualityList.length === 0) {
+        toast({
+          title: "No Data to Export",
+          description: "No quality grade records found matching current filter criteria.",
+          variant: "destructive",
+        });
+        return;
+      }
+      const qHeaders = [
+        "Cotton Quality Grade",
+        "Total Slips",
+        "Completed Slips",
+        "Gross Weight (Qtl)",
+        "Tare Weight (Qtl)",
+        "Net Weight (Qtl)",
+        "Net Weight (kg)",
+        "Charges (INR)",
+        "Share (%)",
+      ];
+      const qRows = summary.qualityList.map((q) => [
+        q.grade,
+        q.count,
+        q.completedCount,
+        q.grossQtl,
+        q.tareQtl,
+        q.netQtl,
+        q.netKg,
+        q.charges,
+        q.percentage,
+      ]);
+      downloadBrandedReport("Cotton Quality Report", qHeaders, qRows, "Dharani_Cotton_Quality_Report", format);
+      toast({
+        title: "Quality Report Exported",
+        description: `Downloaded Cotton Quality ${format === "excel" ? "Excel" : "CSV"} from ${formatToDDMMYYYY(dateFrom)} to ${formatToDDMMYYYY(dateTo)}.`,
+      });
+      return;
+    }
+
     if (records.length === 0) {
       toast({
         title: "No Data to Export",
@@ -402,6 +528,7 @@ export default function Reports() {
       "Trip Sequence",
       "Party Name",
       "Material / Commodity",
+      "Quality Grade",
       "Gross Weight (kg)",
       "Tare Weight (kg)",
       "Net Weight (kg)",
@@ -421,6 +548,7 @@ export default function Reports() {
       const tripSeq = meta?.tripSeq || 1;
       const party = r.PartyName || r.party_name || "";
       const prod = r.Product || r.material || "";
+      const quality = r.Quality || r.quality || "";
       const gross = Number(r.FWeight ?? r.gross_weight ?? r.first_weight ?? 0);
       const tare = Number(r.SWeight ?? r.tare_weight ?? r.second_weight ?? 0);
       const net = Number(r.NettWeight ?? r.net_weight ?? r.nett_weight ?? Math.abs(gross - tare));
@@ -430,37 +558,29 @@ export default function Reports() {
 
       return [
         transNo,
-        `"${fDate}"`,
-        `"${fTime}"`,
-        `"${fDateTime}"`,
-        `"${veh}"`,
+        fDate,
+        fTime,
+        fDateTime,
+        veh,
         totalVisits,
-        `"Trip ${tripSeq} of ${totalVisits}"`,
-        `"${party.replace(/"/g, '""')}"`,
-        `"${prod.replace(/"/g, '""')}"`,
+        `Trip ${tripSeq} of ${totalVisits}`,
+        party,
+        prod,
+        String(quality),
         gross,
         tare,
         net,
         charges,
-        `"${status}"`,
-        `"${operator.replace(/"/g, '""')}"`
+        status,
+        operator
       ];
     });
 
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((row) => row.join(","))].join("\r\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.setAttribute("download", `Dharani_Weighment_Report_${formatToDDMMYYYY(dateFrom)}_to_${formatToDDMMYYYY(dateTo)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadBrandedReport("Weighment Report", headers, rows, "Dharani_Weighment_Report", format);
 
     toast({
       title: "Report Exported",
-      description: `Downloaded ${records.length} records with vehicle tracking and DD-MM-YYYY timestamps.`,
+      description: `Downloaded ${records.length} records (${format.toUpperCase()}) with centered DHARANI COTTON MILLS header.`,
     });
   };
 
@@ -469,6 +589,7 @@ export default function Reports() {
     applyDatePreset("today");
     setSelectedParty("all");
     setSelectedMaterial("all");
+    setSelectedQuality("all");
     setSelectedStatus("all");
     setVehicleQuery("");
   };
@@ -593,16 +714,29 @@ export default function Reports() {
           </Button>
 
           {canExportReports && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportCSV}
-              disabled={records.length === 0}
-              className="text-xs h-8 gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export Excel / CSV
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleExportReport("excel")}
+                disabled={records.length === 0}
+                className="text-xs h-8 gap-1.5 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                title="Download Excel (.xls) with centered bold DHARANI COTTON MILLS header"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export Excel
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleExportReport("csv")}
+                disabled={records.length === 0}
+                className="text-xs h-8 px-2.5 border-border text-muted-foreground hover:text-foreground"
+                title="Download raw CSV"
+              >
+                CSV
+              </Button>
+            </div>
           )}
         </div>
       </div>
@@ -643,7 +777,7 @@ export default function Reports() {
           </div>
 
           {/* Detailed Filters Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3">
             {/* From Date */}
             <div className="space-y-1">
               <label className="text-[11px] font-medium text-muted-foreground">From Date (DD-MM-YYYY)</label>
@@ -710,6 +844,25 @@ export default function Reports() {
                       {prod}
                     </SelectItem>
                   ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Cotton Quality Grade Select */}
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Cotton Quality</label>
+              <Select value={selectedQuality} onValueChange={setSelectedQuality}>
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue placeholder="All Grades" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Grades</SelectItem>
+                  {filterOptions.qualities.map((grade) => (
+                    <SelectItem key={grade} value={grade}>
+                      {grade}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="Unspecified">Unspecified</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -938,6 +1091,12 @@ export default function Reports() {
             <TabsTrigger value="commodities" className="text-xs gap-1.5">
               <Layers className="h-3.5 w-3.5" />
               Commodity Breakdown ({summary.commodityList.length})
+            </TabsTrigger>
+          )}
+          {canTabQuality && (
+            <TabsTrigger value="quality" className="text-xs gap-1.5">
+              <BarChart3 className="h-3.5 w-3.5" />
+              Cotton Quality Report ({summary.qualityList.length})
             </TabsTrigger>
           )}
         </TabsList>
@@ -1340,6 +1499,110 @@ export default function Reports() {
                           <td className="px-3 py-2 text-center font-mono">{c.count}</td>
                           <td className="px-3 py-2 text-right font-mono font-bold text-foreground">{c.netMT} MT</td>
                           <td className="px-3 py-2 text-right font-mono text-primary">{c.percentage}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        {/* ========================================================= */}
+        {/* TAB 5: COTTON QUALITY REPORT (GRADES A/B/C/D)             */}
+        {/* ========================================================= */}
+        <TabsContent value="quality">
+          <div className="grid gap-4 md:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-3 flex flex-row items-center justify-between">
+                <div>
+                  <CardTitle className="text-base font-semibold">Cotton Quality Distribution</CardTitle>
+                  <CardDescription>
+                    Grade-wise cotton weight share from {formatToDDMMYYYY(dateFrom)} to {formatToDDMMYYYY(dateTo)}
+                  </CardDescription>
+                </div>
+                {canExportReports && (
+                  <div className="flex items-center gap-1.5">
+                    <Button variant="outline" size="sm" onClick={() => handleExportReport("excel")} className="gap-1.5 text-xs border-emerald-500/30 text-emerald-600 dark:text-emerald-400">
+                      <Download className="h-3.5 w-3.5" />
+                      Export Quality Excel
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => handleExportReport("csv")} className="text-xs px-2.5">
+                      CSV
+                    </Button>
+                  </div>
+                )}
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {summary.qualityList.length === 0 ? (
+                  <p className="text-xs text-muted-foreground text-center py-6">No quality grade records in period</p>
+                ) : (
+                  summary.qualityList.map((item) => (
+                    <div key={item.grade} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedQuality(selectedQuality === item.grade ? "all" : item.grade)}
+                          className="font-semibold text-foreground hover:text-primary cursor-pointer"
+                        >
+                          {item.grade}
+                        </button>
+                        <span className="font-mono text-muted-foreground">
+                          {item.netQtl.toFixed(2)} Qtl ({item.percentage}%)
+                        </span>
+                      </div>
+                      <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-purple-500 rounded-full transition-all duration-500"
+                          style={{ width: `${item.percentage}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[10px] text-muted-foreground font-mono">
+                        <span>{item.count} slips ({item.completedCount} completed)</span>
+                        <span>{item.netKg.toLocaleString()} kg net</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold">Cotton Quality Summary Table</CardTitle>
+                <CardDescription>
+                  Grade A, Grade B, Grade C, Grade D totals in Quintals (Qtl)
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="rounded-md border overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-muted/60 text-muted-foreground font-medium border-b">
+                      <tr>
+                        <th className="px-3 py-2">Grade</th>
+                        <th className="px-3 py-2 text-center">Slips</th>
+                        <th className="px-3 py-2 text-right">Gross (Qtl)</th>
+                        <th className="px-3 py-2 text-right">Tare (Qtl)</th>
+                        <th className="px-3 py-2 text-right">Net (Qtl)</th>
+                        <th className="px-3 py-2 text-right">Charges</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {summary.qualityList.map((q) => (
+                        <tr
+                          key={q.grade}
+                          onClick={() => setSelectedQuality(selectedQuality === q.grade ? "all" : q.grade)}
+                          className={`hover:bg-muted/30 cursor-pointer ${
+                            selectedQuality === q.grade ? "bg-purple-500/10" : ""
+                          }`}
+                        >
+                          <td className="px-3 py-2 font-semibold text-foreground">{q.grade}</td>
+                          <td className="px-3 py-2 text-center font-mono">{q.count}</td>
+                          <td className="px-3 py-2 text-right font-mono">{q.grossQtl.toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right font-mono">{q.tareQtl.toFixed(2)}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold text-foreground">{q.netQtl.toFixed(2)} Qtl</td>
+                          <td className="px-3 py-2 text-right font-mono">₹{q.charges.toLocaleString()}</td>
                         </tr>
                       ))}
                     </tbody>

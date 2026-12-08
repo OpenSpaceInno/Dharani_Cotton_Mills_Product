@@ -15,6 +15,9 @@ import {
   decryptSecret,
   isMaskedPlaceholder,
   maskSecret,
+  maskRtspUrl,
+  extractRtspHostIp,
+  makeAuditId,
   signSessionToken,
   verifySignedSessionToken,
 } from './security.js';
@@ -25,6 +28,7 @@ import {
   streamRtspAsMjpeg,
   disconnectAllMjpegClients,
   buildCameraRtspUrl,
+  buildCameraRtspCandidates,
 } from './ffmpeg-helper.js';
 import anprProcessor from './anpr-processor.js';
 import ftpAnprWatcher from './ftp-anpr-watcher.js';
@@ -39,6 +43,12 @@ import { SerialPort } from 'serialport';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+if (process.env.USER_DATA_DIR) {
+  const userEnvPath = path.join(process.env.USER_DATA_DIR, '.env');
+  if (fs.existsSync(userEnvPath)) {
+    dotenv.config({ path: userEnvPath });
+  }
+}
 dotenv.config({ path: path.join(__dirname, '.env') });
 dotenv.config();
 const publicSnapshotsDir = path.resolve(__dirname, '..', 'public', 'snapshots');
@@ -224,6 +234,19 @@ async function getCallerRbacContext(req) {
   }
 }
 
+async function requireAnyPermission(req, res, allowedPerms = [], deniedMessage = 'Permission denied.') {
+  const caller = await getCallerRbacContext(req);
+  if (!caller) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return null;
+  }
+  if (caller.isSuperAdmin || allowedPerms.some((perm) => caller.permissions.includes(perm))) {
+    return caller;
+  }
+  res.status(403).json({ error: deniedMessage });
+  return null;
+}
+
 function apiAuthMiddleware(req, res, next) {
   const p = req.path || '';
   const isMediaEndpoint =
@@ -242,9 +265,10 @@ function apiAuthMiddleware(req, res, next) {
     p === '/health' ||
     p === '/auth/login' ||
     p === '/auth/logout' ||
+    p === '/system/disconnect-streams' ||
     (p === '/company-settings' && req.method === 'GET') ||
     p.startsWith('/anpr/webhook') ||
-    p === '/sync/push'
+    p.startsWith('/sync/')
   ) {
     return next();
   }
@@ -348,9 +372,9 @@ function sanitizeCameraRow(cam) {
     ...cam,
     rtsp_password: hasPass ? '••••••••' : '',
     password: hasPass ? '••••••••' : '',
-    direct_url: maskedUrl || (cam.direct_url ? cam.direct_url.replace(/:([^:@]+)@/, ':••••••••@') : ''),
-    rtsp_url: maskedUrl || (cam.rtsp_url ? cam.rtsp_url.replace(/:([^:@]+)@/, ':••••••••@') : ''),
-    url: cam.url ? cam.url.replace(/:([^:@]+)@/, ':••••••••@') : maskedUrl,
+    direct_url: maskedUrl || (cam.direct_url ? maskRtspUrl(cam.direct_url) : ''),
+    rtsp_url: maskedUrl || (cam.rtsp_url ? maskRtspUrl(cam.rtsp_url) : ''),
+    url: cam.url ? maskRtspUrl(cam.url) : maskedUrl,
   };
 }
 
@@ -438,8 +462,9 @@ function getCameraSlug(deviceId = '', name = '') {
 
 const rtspSnapshotCache = new Map();
 
-async function lookupCameraRtspUrl(deviceIdOrSlug) {
+async function lookupCameraRtspUrl(deviceIdOrSlug, options = {}) {
   const key = String(deviceIdOrSlug || '').trim();
+  const preferSubStream = options.preferSubStream !== false && options.streamType !== 'main';
   const [rows] = await pool.query(`
     SELECT c.*,
            r.direct_url,
@@ -462,8 +487,12 @@ async function lookupCameraRtspUrl(deviceIdOrSlug) {
   if (!cam && key === 'cam2') cam = rows[1];
   if (!cam && key === 'cam3') cam = rows[2];
 
-  if (!cam) return { camera: null, rtspUrl: '' };
-  return { camera: cam, rtspUrl: buildCameraRtspUrl(cam) };
+  if (!cam) return { camera: null, rtspUrl: '', rtspCandidates: [], rtspCacheKey: '' };
+  const rtspOpts = { preferSubStream, streamType: options.streamType };
+  const rtspUrl = buildCameraRtspUrl(cam, rtspOpts);
+  const rtspCandidates = buildCameraRtspCandidates(cam, rtspOpts);
+  const rtspCacheKey = `${cam.ip_address || cam.device_id || key}:${cam.rtsp_port || 554}:${preferSubStream ? 'sub' : 'main'}`;
+  return { camera: cam, rtspUrl, rtspCandidates, rtspCacheKey };
 }
 
 // FFmpeg runtime status endpoint
@@ -476,34 +505,74 @@ app.get('/api/system/ffmpeg-status', async (_req, res) => {
   }
 });
 
-// Live JPEG snapshot captured directly from RTSP camera via bundled FFmpeg
+// Disconnect active MJPEG clients (and optionally stop FFmpeg hubs / backend services on local Electron shutdown)
+app.post('/api/system/disconnect-streams', (req, res) => {
+  const forceKill = req.query.kill === '1' || req.body?.kill === true;
+  const isShutdown = req.query.shutdown === '1' || req.body?.shutdown === true;
+  disconnectAllMjpegClients(Boolean(forceKill));
+  res.json({ success: true });
+
+  if (isShutdown) {
+    const remoteIp = String(req.socket?.remoteAddress || req.ip || '');
+    const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+    if (isLoopback) {
+      setTimeout(() => {
+        gracefulShutdown('electron-before-quit').catch(() => {});
+      }, 50);
+    }
+  }
+});
+
+// Live JPEG snapshot (supports ?live=1&fps=3&stream=sub for non-blocking 3 FPS UI playback)
 app.get('/api/cameras/:deviceId/snapshot', async (req, res) => {
+  let clientAborted = false;
+  req.on('close', () => {
+    if (!res.writableEnded) clientAborted = true;
+  });
+
   try {
     const { deviceId } = req.params;
     const isFresh = req.query.fresh === '1' || req.query.fresh === 'true';
     const isProbe = req.query.probe === '1' || req.query.probe === 'true';
-    const timeoutMs = isProbe ? 7000 : 8000;
+    const isLive = req.query.live === '1' || req.query.live === 'true';
+    const fps = Math.min(15, Math.max(1, Number(req.query.fps) || 3));
+    const streamType = req.query.stream === 'main' ? 'main' : 'sub';
+    const timeoutMs = isLive ? 12000 : (isProbe ? 7000 : 8000);
 
-    const { camera, rtspUrl } = await lookupCameraRtspUrl(deviceId);
-    if (!camera || !rtspUrl) {
+    const { camera, rtspCandidates, rtspCacheKey } = await lookupCameraRtspUrl(deviceId, { streamType });
+    if (!camera || !rtspCandidates || rtspCandidates.length === 0) {
       return res.status(404).json({ error: 'Camera or RTSP configuration not found' });
     }
 
     const cacheKey = camera.device_id || deviceId;
     const cached = rtspSnapshotCache.get(cacheKey);
-    if (!isFresh && cached && Date.now() - cached.ts < 1200) {
+    if (!isFresh && !isLive && cached && Date.now() - cached.ts < 1200) {
       res.setHeader('Content-Type', 'image/jpeg');
       res.setHeader('Cache-Control', 'no-store');
       return res.send(cached.buffer);
     }
 
-    const frameBuf = await captureRtspFrame(rtspUrl, { timeoutMs, warmHub: isProbe });
+    const frameBuf = await captureRtspFrame(
+      { candidates: rtspCandidates, cacheKey: rtspCacheKey },
+      {
+        timeoutMs,
+        fps,
+        live: isLive,
+        warmHub: isProbe || isLive,
+        preferSubStream: streamType !== 'main',
+        perCandidateTimeoutMs: 3800,
+        isAborted: () => clientAborted,
+      }
+    );
+    if (clientAborted || res.destroyed || res.writableEnded) return;
+
     rtspSnapshotCache.set(cacheKey, { buffer: frameBuf, ts: Date.now() });
 
     res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.send(frameBuf);
   } catch (error) {
+    if (clientAborted || res.headersSent || res.destroyed) return;
     res.status(502).json({
       error: 'Unable to capture live frame from camera RTSP stream',
       detail: error.message,
@@ -511,16 +580,22 @@ app.get('/api/cameras/:deviceId/snapshot', async (req, res) => {
   }
 });
 
-// Live MJPEG RTSP relay via bundled FFmpeg (handles H.264 & H.265/HEVC cameras universally)
+// Live MJPEG RTSP relay via bundled FFmpeg (defaults to sub-stream at 3 FPS for multi-camera reliability)
 app.get('/api/cameras/:deviceId/stream.mjpeg', async (req, res) => {
   try {
     const { deviceId } = req.params;
-    const { camera, rtspUrl } = await lookupCameraRtspUrl(deviceId);
-    if (!camera || !rtspUrl) {
+    const streamType = req.query.stream === 'main' ? 'main' : 'sub';
+    const { camera, rtspCandidates, rtspCacheKey } = await lookupCameraRtspUrl(deviceId, { streamType });
+    if (!camera || !rtspCandidates || rtspCandidates.length === 0) {
       return res.status(404).json({ error: 'Camera or RTSP configuration not found' });
     }
     const fps = Math.min(15, Math.max(1, Number(req.query.fps) || 3));
-    streamRtspAsMjpeg(rtspUrl, req, res, { fps, startupTimeoutMs: 12000 });
+    streamRtspAsMjpeg(
+      { candidates: rtspCandidates, cacheKey: rtspCacheKey },
+      req,
+      res,
+      { fps, preferSubStream: streamType !== 'main', perCandidateTimeoutMs: 3800, startupTimeoutMs: 12000 }
+    );
   } catch (error) {
     if (!res.headersSent) {
       res.status(500).json({ error: error.message });
@@ -532,20 +607,46 @@ app.get('/api/cameras/:deviceId/stream.mjpeg', async (req, res) => {
 app.post('/api/anpr/capture/:cameraId', async (req, res) => {
   try {
     const { cameraId } = req.params;
-    const { camera, rtspUrl } = await lookupCameraRtspUrl(cameraId);
-    if (!camera || !rtspUrl) {
+    const streamType = req.query.stream === 'main' ? 'main' : 'sub';
+    const { camera, rtspCandidates, rtspCacheKey } = await lookupCameraRtspUrl(cameraId, { streamType });
+    if (!camera || !rtspCandidates || rtspCandidates.length === 0) {
       return res.status(404).json({ success: false, error: 'Camera or RTSP URL not found' });
     }
 
-    const frameBuf = await captureRtspFrame(rtspUrl, { timeoutMs: 8000 });
-    const safeCam = String(camera.device_id || cameraId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const frameBuf = await captureRtspFrame(
+      { candidates: rtspCandidates, cacheKey: rtspCacheKey },
+      { timeoutMs: 8000, preferSubStream: streamType !== 'main', perCandidateTimeoutMs: 3800 }
+    );
+    const resolvedCamId = camera.device_id || cameraId;
+    const safeCam = String(resolvedCamId).replace(/[^a-zA-Z0-9_-]/g, '_');
     const fileName = `rtsp_${safeCam}_${Date.now()}.jpg`;
     fs.writeFileSync(path.join(snapshotsDir, fileName), frameBuf);
 
-    const detection = await anprProcessor.detectPlate(frameBuf, camera.device_id || cameraId);
+    const detection = await anprProcessor.detectPlate(frameBuf, resolvedCamId);
+    const topPlate = detection?.plates?.[0]?.plate
+      ? String(detection.plates[0].plate).replace(/\s+/g, '').toUpperCase()
+      : '';
+    if (detection?.success && topPlate) {
+      const entry = {
+        success: true,
+        vehicleRegNo: topPlate,
+        confidence: detection.plates[0].confidence || 0.95,
+        source: `${camera.name || resolvedCamId} (Live Sub-Stream ANPR)`,
+        timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
+        sortTime: Date.now(),
+        cameraId: resolvedCamId,
+        imageUrl: `/snapshots/${fileName}`,
+        evidenceImageUrl: `/snapshots/${fileName}`,
+      };
+      if (isPlatform1CameraId(resolvedCamId, camera.name || '')) {
+        latestPlatform1VehicleCache = entry;
+      }
+      latestGateVehicleCache = entry;
+    }
+
     res.json({
       success: true,
-      cameraId: camera.device_id || cameraId,
+      cameraId: resolvedCamId,
       imageUrl: `/snapshots/${fileName}`,
       detection,
     });
@@ -661,8 +762,10 @@ app.put('/api/cameras/:deviceId', async (req, res) => {
     let directUrl = (b.direct_url || b.directUrl || b.rtsp_url || b.url || '').trim();
     if (ip_address) {
       directUrl = `rtsp://${rtspUser}:••••••••@${ip_address}:${rtspPort}${cleanStream}`;
-    } else if (!directUrl && existingObj.direct_url) {
-      directUrl = existingObj.direct_url.replace(/:([^:@]+)@/, ':••••••••@');
+    } else if (directUrl) {
+      directUrl = maskRtspUrl(directUrl);
+    } else if (existingObj.direct_url) {
+      directUrl = maskRtspUrl(existingObj.direct_url);
     }
 
     let hlsProxyUrl = (b.hls_proxy_url || b.hlsProxyUrl || '').trim();
@@ -786,8 +889,8 @@ app.post('/api/rtsp-config', async (req, res) => {
     const enabled = b.enabled !== undefined ? (b.enabled ? 1 : 0) : 1;
     const rawUrl = b.url || b.directUrl || b.direct_url || '';
     const rawDirectUrl = b.direct_url || b.directUrl || b.url || '';
-    const url = typeof rawUrl === 'string' ? rawUrl.replace(/(rtsp:\/\/[^:]+:)[^@]+(@)/i, '$1••••••••$2') : '';
-    const direct_url = typeof rawDirectUrl === 'string' ? rawDirectUrl.replace(/(rtsp:\/\/[^:]+:)[^@]+(@)/i, '$1••••••••$2') : '';
+    const url = typeof rawUrl === 'string' ? maskRtspUrl(rawUrl) : '';
+    const direct_url = typeof rawDirectUrl === 'string' ? maskRtspUrl(rawDirectUrl) : '';
     const use_direct_url = b.use_direct_url !== undefined ? (b.use_direct_url ? 1 : 0) : (b.useDirectUrl ? 1 : 0);
     const port = Number(b.port) || 554;
     const username = b.username || 'admin';
@@ -834,9 +937,8 @@ app.post('/api/rtsp-config', async (req, res) => {
     }
 
     // If an IP is detected in the RTSP URL, keep camera_devices and device_network_config synced
-    const ipMatch = rawDirectUrl.match(/@([^:/]+):/);
-    if (ipMatch && ipMatch[1]) {
-      const detectedIp = ipMatch[1];
+    const detectedIp = extractRtspHostIp(rawDirectUrl || rawUrl);
+    if (detectedIp) {
       await pool.query('UPDATE camera_devices SET ip_address = ? WHERE device_id = ?', [detectedIp, device_id]);
       await pool.query(`
         INSERT INTO device_network_config (device_id, ip_address, subnet_mask, gateway, primary_dns, secondary_dns, dhcp_enabled)
@@ -876,6 +978,8 @@ app.get('/api/network-config/:deviceId', async (req, res) => {
 // Create or update network config
 app.post('/api/network-config', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_cameras', 'config:manage'], 'Permission denied: Network configuration access required.');
+    if (!caller) return;
     const b = req.body;
     let device_id = b.device_id || b.deviceId;
     
@@ -929,6 +1033,8 @@ app.post('/api/network-config', async (req, res) => {
 // Initialize ANPR tables
 app.post('/api/anpr/init', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_cameras', 'config:manage'], 'Permission denied: ANPR schema initialization requires admin access.');
+    if (!caller) return;
     const fs = await import('fs/promises');
     const migrationPath = path.resolve(__dirname, 'migrations', 'anpr_events.sql');
     const sql = await fs.readFile(migrationPath, 'utf8');
@@ -1101,6 +1207,8 @@ app.get('/api/anpr/config/:cameraId', async (req, res) => {
 // Update ANPR configuration
 app.put('/api/anpr/config/:cameraId', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_cameras', 'config:manage'], 'Permission denied: ANPR configuration access required.');
+    if (!caller) return;
     const { enabled, min_confidence, auto_confirm_threshold, capture_interval, region, processing_mode, api_key } = req.body;
     
     await pool.query(
@@ -1244,12 +1352,15 @@ app.post('/api/anpr/webhook/:cameraId', async (req, res) => {
 // ==========================================
 
 const MIN_PLATFORM_VEHICLE_WEIGHT_KG = 20;
+const PLATFORM_CLEAR_DEBOUNCE_MS = 3500;
 let latestGateVehicleCache = null;
 let latestPlatform1VehicleCache = null;
 let gateVehicleClearedAt = 0;
 let wasPlatformOccupied = false;
+let platformEmptySince = 0;
 let lastPlatformClearedAt = 0;
 let lastPlatform1RecoveryAt = 0;
+let lastGateScopeRecoveryAt = 0;
 
 function isPlatform1CameraId(cameraId = '', source = '') {
   const id = String(cameraId || '').toLowerCase();
@@ -1280,71 +1391,271 @@ async function resolvePlatform1CameraInfo() {
       String(c.location || '').toLowerCase().includes('platform 1')
     ) || rows[1] || rows[0];
     if (p1) {
+      const ip = String(p1.ip_address || '').includes('192.168.') ? p1.ip_address : '192.168.10.202';
       return {
         cameraId: p1.device_id || 'cam_scale_1',
-        ip: String(p1.ip_address || '').includes('192.168.') ? p1.ip_address : '192.168.10.202',
-        rtspUrl: buildCameraRtspUrl(p1),
+        ip,
+        rtspUrl: buildCameraRtspUrl(p1, { preferSubStream: true }),
+        rtspCandidates: buildCameraRtspCandidates(p1, { preferSubStream: true }),
+        rtspCacheKey: `${ip}:${p1.rtsp_port || 554}:sub`,
       };
     }
   } catch {}
-  return { cameraId: 'cam_scale_1', ip: '192.168.10.202', rtspUrl: '' };
+  return { cameraId: 'cam_scale_1', ip: '192.168.10.202', rtspUrl: '', rtspCandidates: [], rtspCacheKey: '' };
 }
 
 function updatePlatformOccupancy(weightKg) {
   const occupied = Number(weightKg) > MIN_PLATFORM_VEHICLE_WEIGHT_KG;
-  if (wasPlatformOccupied && !occupied) {
-    lastPlatformClearedAt = Date.now();
-    lastPlatform1RecoveryAt = 0;
-    latestPlatform1VehicleCache = null;
-    latestGateVehicleCache = null;
-    ftpAnprWatcher.clearLatestDetection();
+  if (occupied) {
+    platformEmptySince = 0;
+    wasPlatformOccupied = true;
+    return true;
   }
-  wasPlatformOccupied = occupied;
-  return occupied;
+
+  if (wasPlatformOccupied) {
+    if (!platformEmptySince) {
+      platformEmptySince = Date.now();
+    } else if (Date.now() - platformEmptySince >= PLATFORM_CLEAR_DEBOUNCE_MS) {
+      lastPlatformClearedAt = Date.now();
+      lastPlatform1RecoveryAt = 0;
+      latestPlatform1VehicleCache = null;
+      wasPlatformOccupied = false;
+      platformEmptySince = 0;
+    }
+  }
+  return false;
 }
 
 // GET /api/gate/latest-vehicle
 app.get('/api/gate/latest-vehicle', async (req, res) => {
   try {
+    const scope = String(req.query.scope || 'platform').toLowerCase();
+    const allowWhenScaleIdle = scope === 'gate' || scope === 'all';
     const currentScale = await refreshLiveScaleReading();
     const currentWeightKg = Number(currentScale?.weight) || 0;
     const vehicleOnPlatform = updatePlatformOccupancy(currentWeightKg);
 
-    // Only an active vehicle physically on the weighbridge platform should display
-    if (!vehicleOnPlatform) {
+    // Weighbridge Platform 1 view strictly requires an active vehicle (>20kg) on the platform
+    if (!vehicleOnPlatform && !allowWhenScaleIdle) {
       return res.json({
         success: false,
         vehicleOnPlatform: false,
         weight: currentWeightKg,
+        serialConnected: ventekSerialService.isConnected,
         message: 'Waiting for vehicle - no vehicle on weighbridge platform 1'
       });
     }
 
-    const minAllowedTime = Math.max(gateVehicleClearedAt || 0, lastPlatformClearedAt || 0);
+    const minAllowedTime = allowWhenScaleIdle
+      ? (gateVehicleClearedAt || 0)
+      : Math.max(
+          gateVehicleClearedAt || 0,
+          lastPlatformClearedAt ? Math.max(0, lastPlatformClearedAt - 30000) : 0
+        );
+
     const formatCandidate = (item) => {
       if (!item || !item.vehicleRegNo) return null;
       const evUrl = item.imageUrl || item.evidenceImageUrl || (item.fileName ? `/snapshots/${item.fileName}` : '');
       return {
         ...item,
         success: true,
-        vehicleOnPlatform: true,
+        vehicleOnPlatform: Boolean(vehicleOnPlatform),
+        serialConnected: ventekSerialService.isConnected,
         weight: currentWeightKg,
         imageUrl: evUrl,
         evidenceImageUrl: evUrl,
       };
     };
 
-    // 1. Prefer live Weighbridge Platform 1 camera (192.168.10.202 / cam_scale_1) detections since platform became occupied/cleared
-    const p1Ftp = ftpAnprWatcher.getLatestScaleDetection();
-    const p1Candidates = [latestPlatform1VehicleCache, p1Ftp]
-      .filter((c) => c && c.vehicleRegNo && (c.sortTime || 0) >= minAllowedTime)
-      .sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0));
+    const pickBestCandidate = (items = []) => {
+      const valid = items.filter((c) => c && c.vehicleRegNo && (c.sortTime || 0) >= minAllowedTime);
+      valid.sort((a, b) => {
+        const timeDiff = (b.sortTime || 0) - (a.sortTime || 0);
+        const aScore = ftpAnprWatcher.getPlateQualityScore(a.vehicleRegNo);
+        const bScore = ftpAnprWatcher.getPlateQualityScore(b.vehicleRegNo);
+        if (Math.abs(timeDiff) <= 900000 && aScore !== bScore) {
+          return bScore - aScore;
+        }
+        return timeDiff;
+      });
+      return valid[0] || null;
+    };
 
-    if (p1Candidates.length > 0) {
-      return res.json(formatCandidate(p1Candidates[0]));
+    // Gate Monitor mode (works even when weighbridge serial scale is offline or 0 kg)
+    if (allowWhenScaleIdle) {
+      const p1Ftp = ftpAnprWatcher.getLatestScaleDetection();
+      const gateFtp = ftpAnprWatcher.getLatestDetection();
+      const cachedBest = pickBestCandidate([
+        latestPlatform1VehicleCache,
+        latestGateVehicleCache,
+        p1Ftp,
+        gateFtp,
+      ]);
+
+      // Periodically refresh directly from FTP when no fresh (<15s) cache hit exists
+      if ((!cachedBest || Date.now() - lastGateScopeRecoveryAt > 15000) && Date.now() - lastGateScopeRecoveryAt > 4000) {
+        lastGateScopeRecoveryAt = Date.now();
+        try {
+          const ftpGate = await ftpAnprWatcher.syncLatestPlatform1Fallback({
+            minAllowedTime,
+            maxAgeMs: 24 * 60 * 60 * 1000,
+            includeAllGateSources: true,
+          });
+          if (ftpGate && ftpGate.vehicleRegNo) {
+            if (isPlatform1CameraId(ftpGate.cameraId, ftpGate.source)) {
+              latestPlatform1VehicleCache = ftpGate;
+            }
+            latestGateVehicleCache = ftpGate;
+            const pickedAfterSync = pickBestCandidate([ftpGate, cachedBest]);
+            if (pickedAfterSync) {
+              return res.json(formatCandidate(pickedAfterSync));
+            }
+          }
+        } catch (ftpErr) {
+          console.warn('[FTP Gate Monitor] Lookup warning:', ftpErr.message);
+        }
+      }
+
+      if (cachedBest) {
+        return res.json(formatCandidate(cachedBest));
+      }
+
+      // DB fallback across Gate & Platform 1 anpr_events
+      try {
+        const [gateRows] = await pool.query(`
+          SELECT
+            e.*,
+            UNIX_TIMESTAMP(COALESCE(e.created_at, e.timestamp)) * 1000 AS event_ms,
+            ws.party_name AS vehicle_make,
+            ws.material AS vehicle_model,
+            COALESCE(ws.driver_name, ws.cultivator_name, '') AS vehicle_driver,
+            ws.mobile_no AS vehicle_driver_phone,
+            ws.status AS vehicle_status,
+            ws.party_name AS customer_name,
+            ws.material
+          FROM anpr_events e
+          LEFT JOIN weighbridge_sessions ws ON (
+            REPLACE(UPPER(e.vehicle_reg_no), ' ', '') = REPLACE(UPPER(ws.vehicle_reg_no), ' ', '')
+          )
+          WHERE e.vehicle_reg_no NOT IN ('KA05AB1234', 'MH02CD5678', 'DL01EF9012', 'TN09GH3456', 'GJ06IJ7890')
+          ORDER BY e.id DESC
+          LIMIT 5
+        `);
+        const mapped = (gateRows || [])
+          .filter((r) => (Number(r.event_ms) || 0) >= minAllowedTime)
+          .map((row) => {
+            let foundImage = '';
+            try {
+              const files = fs.readdirSync(snapshotsDir);
+              const cleanPlateNo = (row.vehicle_reg_no || '').replace(/\s+/g, '').toUpperCase();
+              const match = files.find((f) => f.toUpperCase().includes(cleanPlateNo));
+              if (match) foundImage = `/snapshots/${match}`;
+            } catch {}
+            return {
+              vehicleRegNo: row.vehicle_reg_no,
+              confidence: parseFloat(row.confidence || 0.98),
+              source: row.source || 'Gate ANPR Camera',
+              timestamp: row.timestamp,
+              sortTime: Number(row.event_ms) || Date.now(),
+              cameraId: row.camera_id,
+              imageUrl: foundImage || '',
+              evidenceImageUrl: foundImage || '',
+              matchedVehicle: {
+                make: row.vehicle_make || 'Commercial',
+                model: row.vehicle_model || 'Cotton Vehicle',
+                driverName: row.vehicle_driver || 'Driver',
+                driverPhone: row.vehicle_driver_phone || '',
+                status: row.vehicle_status || 'active',
+                partyName: row.customer_name || '',
+                product: row.material || 'Raw Cotton',
+              },
+            };
+          });
+        const bestDb = pickBestCandidate(mapped);
+        if (bestDb) {
+          return res.json(formatCandidate(bestDb));
+        }
+      } catch (dbErr) {
+        console.warn('[Gate] Gate Monitor anpr_events query warning:', dbErr.message);
+      }
+
+      return res.json({
+        success: false,
+        vehicleOnPlatform: Boolean(vehicleOnPlatform),
+        serialConnected: ventekSerialService.isConnected,
+        weight: currentWeightKg,
+        message: 'Waiting for Gate / Platform 1 camera or FTP vehicle detection'
+      });
     }
 
-    // 2. Check DB anpr_events specifically for Platform 1 camera (cam_scale_1)
+    // Weighbridge Platform 1 mode (requires vehicleOnPlatform = true)
+    // 1. Prefer cached Weighbridge Platform 1 (dharani2 FTP / cam_scale_1) detections for current arrival
+    const p1Ftp = ftpAnprWatcher.getLatestScaleDetection();
+    const p1Best = pickBestCandidate([latestPlatform1VehicleCache, p1Ftp]);
+    if (p1Best) {
+      return res.json(formatCandidate(p1Best));
+    }
+
+    // 2. Primary Recovery ("other way around"): Directly inspect dharani2 FTP for the most recent
+    //    Unknown_<vehicleno>_<date&timestamp> / Unkown_<vehicleno> image before trying live RTSP OCR
+    if (Date.now() - lastPlatform1RecoveryAt > 2500) {
+      lastPlatform1RecoveryAt = Date.now();
+      const p1Info = await resolvePlatform1CameraInfo();
+      const dharani2MinTs = Math.max(
+        gateVehicleClearedAt || 0,
+        lastPlatformClearedAt ? Math.max(lastPlatformClearedAt - 30000, Date.now() - 15 * 60 * 1000) : (Date.now() - 15 * 60 * 1000)
+      );
+
+      try {
+        const ftpFallback = await ftpAnprWatcher.syncLatestPlatform1Fallback({
+          minAllowedTime: dharani2MinTs,
+          cameraIp: p1Info.ip || '192.168.10.202',
+        });
+        if (ftpFallback && ftpFallback.vehicleRegNo) {
+          latestPlatform1VehicleCache = ftpFallback;
+          latestGateVehicleCache = ftpFallback;
+          return res.json(formatCandidate(ftpFallback));
+        }
+      } catch (ftpErr) {
+        console.warn('[FTP Platform 1 dharani2] Error:', ftpErr.message);
+      }
+
+      // 3. Fallback to live RTSP sub-stream ANPR capture on 192.168.10.202 only if dharani2 FTP has no recent capture
+      if (p1Info.rtspCandidates && p1Info.rtspCandidates.length > 0) {
+        try {
+          const frameBuf = await captureRtspFrame(
+            { candidates: p1Info.rtspCandidates, cacheKey: p1Info.rtspCacheKey },
+            { timeoutMs: 4500, preferSubStream: true, perCandidateTimeoutMs: 2500 }
+          );
+          const ocr = await anprProcessor.detectPlate(frameBuf, p1Info.cameraId);
+          if (ocr?.success && ocr.plates?.length > 0) {
+            const topPlate = String(ocr.plates[0].plate || '').replace(/\s+/g, '').toUpperCase();
+            if (topPlate && /^[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{3,4}$/.test(topPlate)) {
+              const snapName = `p1_${Date.now()}_${topPlate}.jpg`;
+              fs.writeFileSync(path.join(snapshotsDir, snapName), frameBuf);
+              const detection = {
+                success: true,
+                vehicleRegNo: topPlate,
+                confidence: ocr.plates[0].confidence || 0.96,
+                source: `Weighbridge Platform 1 Camera (${p1Info.ip} Live RTSP)`,
+                timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
+                sortTime: Date.now(),
+                cameraId: p1Info.cameraId,
+                imageUrl: `/snapshots/${snapName}`,
+                evidenceImageUrl: `/snapshots/${snapName}`,
+              };
+              latestPlatform1VehicleCache = detection;
+              latestGateVehicleCache = detection;
+              return res.json(formatCandidate(detection));
+            }
+          }
+        } catch {
+          // Live feed could not capture; continue to DB fallback
+        }
+      }
+    }
+
+    // 4. Check DB anpr_events specifically for Platform 1 camera (cam_scale_1)
     try {
       const [p1Rows] = await pool.query(`
         SELECT 
@@ -1403,60 +1714,7 @@ app.get('/api/gate/latest-vehicle', async (req, res) => {
       console.warn('[Gate] Platform 1 anpr_events query warning:', dbErr.message);
     }
 
-    // 3. Vehicle is physically on Platform 1, but no Platform 1 plate yet:
-    //    First attempt live RTSP capture on 192.168.10.202, then automatically fall back to FTP image + timestamp comparison!
-    if (Date.now() - lastPlatform1RecoveryAt > 4500) {
-      lastPlatform1RecoveryAt = Date.now();
-      const p1Info = await resolvePlatform1CameraInfo();
-
-      // 3a. Attempt live RTSP ANPR capture on 192.168.10.202
-      if (p1Info.rtspUrl) {
-        try {
-          const frameBuf = await captureRtspFrame(p1Info.rtspUrl, { timeoutMs: 3500 });
-          const ocr = await anprProcessor.detectPlate(frameBuf, p1Info.cameraId);
-          if (ocr?.success && ocr.plates?.length > 0) {
-            const topPlate = String(ocr.plates[0].plate || '').replace(/\s+/g, '').toUpperCase();
-            if (topPlate) {
-              const snapName = `p1_${Date.now()}_${topPlate}.jpg`;
-              fs.writeFileSync(path.join(snapshotsDir, snapName), frameBuf);
-              const detection = {
-                success: true,
-                vehicleRegNo: topPlate,
-                confidence: ocr.plates[0].confidence || 0.96,
-                source: `Weighbridge Platform 1 Camera (${p1Info.ip} Live RTSP)`,
-                timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
-                sortTime: Date.now(),
-                cameraId: p1Info.cameraId,
-                imageUrl: `/snapshots/${snapName}`,
-                evidenceImageUrl: `/snapshots/${snapName}`,
-              };
-              latestPlatform1VehicleCache = detection;
-              latestGateVehicleCache = detection;
-              return res.json(formatCandidate(detection));
-            }
-          }
-        } catch {
-          // Live feed could not capture; fall through to FTP check
-        }
-      }
-
-      // 3b. Fallback: Check FTP for captured image saved by 192.168.10.202 / camera FTP comparing recent date & timestamp
-      try {
-        const ftpFallback = await ftpAnprWatcher.syncLatestPlatform1Fallback({
-          minAllowedTime,
-          cameraIp: p1Info.ip || '192.168.10.202',
-        });
-        if (ftpFallback && ftpFallback.vehicleRegNo) {
-          latestPlatform1VehicleCache = ftpFallback;
-          latestGateVehicleCache = ftpFallback;
-          return res.json(formatCandidate(ftpFallback));
-        }
-      } catch (ftpErr) {
-        console.warn('[FTP Platform 1 Fallback] Error:', ftpErr.message);
-      }
-    }
-
-    // 4. Final fallback to active cached FTP/Gate detection only if captured after minAllowedTime
+    // 5. Final fallback to active cached FTP/Gate detection only if captured after minAllowedTime
     const ftpLatest = ftpAnprWatcher.getLatestDetection();
     const fallbackCandidates = [latestGateVehicleCache, ftpLatest]
       .filter((c) => c && c.vehicleRegNo && (c.sortTime || 0) >= minAllowedTime)
@@ -1470,7 +1728,7 @@ app.get('/api/gate/latest-vehicle', async (req, res) => {
       success: false,
       vehicleOnPlatform: true,
       weight: currentWeightKg,
-      message: 'Waiting for Platform 1 camera (192.168.10.202) or FTP capture'
+      message: 'Waiting for Platform 1 camera (192.168.10.202) or dharani2 FTP capture'
     });
   } catch (error) {
     console.error('Get latest gate vehicle error:', error);
@@ -1526,6 +1784,12 @@ app.post('/api/gate/ftp-sync-now', async (req, res) => {
     } else {
       await ftpAnprWatcher.poll(false);
       result = ftpAnprWatcher.getLatestDetection();
+    }
+    if (result && result.vehicleRegNo) {
+      latestGateVehicleCache = result;
+      if (isPlatform1CameraId(result.cameraId, result.source)) {
+        latestPlatform1VehicleCache = result;
+      }
     }
     res.json({ success: true, detection: result });
   } catch (err) {
@@ -2256,7 +2520,7 @@ app.get('/api/dashboard/summary', async (req, res) => {
   try {
     // 1. Fetch Weighbridge Sessions Metrics (Total, Completed, Pending 2nd Weight, Total Net MT, Charges)
     const [allSessions] = await pool.query(
-      `SELECT session_id, transaction_no, vehicle_reg_no, party_name, material, product, 
+      `SELECT session_id, transaction_no, vehicle_reg_no, party_name, material, product, quality,
               tare_weight, gross_weight, net_weight, first_weight, second_weight, 
               first_weight_time, second_weight_time, charges, total_amount, status, operator_name, created_at 
        FROM weighbridge_sessions ORDER BY created_at DESC LIMIT 100`
@@ -2271,6 +2535,12 @@ app.get('/api/dashboard/summary', async (req, res) => {
 
     // Product breakdown
     const productMap = {};
+    const qualityMap = {
+      'Grade A': { grade: 'Grade A', count: 0, completedCount: 0, netKg: 0 },
+      'Grade B': { grade: 'Grade B', count: 0, completedCount: 0, netKg: 0 },
+      'Grade C': { grade: 'Grade C', count: 0, completedCount: 0, netKg: 0 },
+      'Grade D': { grade: 'Grade D', count: 0, completedCount: 0, netKg: 0 },
+    };
     for (const s of allSessions) {
       const prod = s.product || s.material || 'Raw Cotton (Kapas)';
       if (!productMap[prod]) {
@@ -2278,8 +2548,27 @@ app.get('/api/dashboard/summary', async (req, res) => {
       }
       productMap[prod].count++;
       productMap[prod].netKg += Number(s.net_weight || 0);
+
+      const rawGrade = String(s.quality || '').trim() || 'Unspecified';
+      if (!qualityMap[rawGrade]) {
+        qualityMap[rawGrade] = { grade: rawGrade, count: 0, completedCount: 0, netKg: 0 };
+      }
+      qualityMap[rawGrade].count++;
+      const isComp = s.status === 'completed' || (Number(s.gross_weight) > 0 && Number(s.tare_weight) > 0);
+      if (isComp) {
+        qualityMap[rawGrade].completedCount++;
+        qualityMap[rawGrade].netKg += Number(s.net_weight || 0);
+      }
     }
     const productBreakdown = Object.values(productMap).sort((a, b) => b.count - a.count).slice(0, 5);
+    const totalQualityCount = Object.values(qualityMap).reduce((sum, q) => sum + q.count, 0);
+    const qualityBreakdown = Object.values(qualityMap)
+      .filter((q) => ['Grade A', 'Grade B', 'Grade C', 'Grade D'].includes(q.grade) || q.count > 0)
+      .map((q) => ({
+        ...q,
+        netQtl: Number((q.netKg / 100).toFixed(2)),
+        sharePct: totalQualityCount > 0 ? Math.round((q.count / totalQualityCount) * 100) : 0,
+      }));
 
     // Pending 2nd weight queue with wait time
     const now = Date.now();
@@ -2353,6 +2642,7 @@ app.get('/api/dashboard/summary', async (req, res) => {
         totalNetMT: Math.round((totalNetKg / 1000) * 10) / 10,
         totalCharges,
         productBreakdown,
+        qualityBreakdown,
         pendingQueue,
         recentTransactions: allSessions.slice(0, 10)
       },
@@ -2367,8 +2657,8 @@ app.get('/api/dashboard/summary', async (req, res) => {
         totalCameras: cams.length || 2,
         cameras: cams,
         auditCountToday: todayAuditCount,
-        cloudSyncEnabled: cloudSyncService?.enabled ?? true,
-        lastCloudSync: cloudSyncService?.lastSyncTime ?? new Date().toISOString()
+        cloudSyncEnabled: cloudSyncService?.isEnabled ?? true,
+        lastCloudSync: cloudSyncService?.lastSyncReport?.lastSuccessAt ?? null
       },
       hourlyActivity: hours
     });
@@ -2563,15 +2853,65 @@ async function syncSessionToWeighSlip(txNo, b, sessionId, sessionStatus) {
         b.product || b.material || 'cotton'
       ]
     );
+
+    if (cloudSyncService?.isEnabled && typeof cloudSyncService.pushRealtimeTables === 'function') {
+      (async () => {
+        const payload = {};
+        if (sessionId) {
+          const [sessRows] = await pool.query('SELECT * FROM weighbridge_sessions WHERE session_id = ?', [sessionId]);
+          if (sessRows.length > 0) payload.weighbridge_sessions = sessRows;
+        }
+        if (slipNumber) {
+          const [slipRows] = await pool.query('SELECT * FROM weigh_slips WHERE slip_number = ?', [slipNumber]);
+          if (slipRows.length > 0) payload.weigh_slips = slipRows;
+        }
+        if (Object.keys(payload).length > 0) {
+          await cloudSyncService.pushRealtimeTables(payload);
+        }
+      })().catch((rtErr) => console.warn('Realtime session/slip sync warning:', rtErr.message));
+    }
   } catch (err) {
     console.error('syncSessionToWeighSlip warning:', err.message);
   }
+}
+
+function isAdminWeighmentEditor(caller) {
+  return Boolean(
+    caller && (
+      caller.isSuperAdmin ||
+      caller.permissions.includes('override:approve') ||
+      caller.permissions.includes('weighbridge:edit_completed')
+    )
+  );
+}
+
+function toLocalDateKey(val) {
+  if (!val) return '';
+  const d = val instanceof Date ? val : new Date(val);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function isLockedHistoricalOrCompletedSession(row) {
+  if (!row) return false;
+  const st = String(row.status || '').toLowerCase();
+  const hasFirst = row.first_weight !== null && Number(row.first_weight) > 0;
+  const hasSecond = row.second_weight !== null && Number(row.second_weight) > 0;
+  if (st === 'completed' || (hasFirst && hasSecond)) return true;
+
+  const rowDateKey = toLocalDateKey(row.created_at || row.timestamp || row.first_weight_time);
+  const todayKey = toLocalDateKey(new Date());
+  if (rowDateKey && todayKey && rowDateKey < todayKey && (hasFirst || Boolean(row.vehicle_reg_no || row.vehicle_no))) {
+    return true;
+  }
+  return false;
 }
 
 // POST /api/weighbridge/sessions
 app.post('/api/weighbridge/sessions', async (req, res) => {
   try {
     const b = req.body;
+    const caller = await getCallerRbacContext(req);
     const vehNo = (b.vehicleRegNo || b.vehicle_reg_no || b.vehicleNo || '').trim();
     if (!vehNo) {
       return res.status(400).json({ error: 'Vehicle registration number is required' });
@@ -2601,15 +2941,22 @@ app.post('/api/weighbridge/sessions', async (req, res) => {
     }
 
     // Check if session already exists by transaction_no or session_id
-    let existingSessionId = null;
+    let existingSessionRow = null;
     if (txNo) {
-      const [rows] = await pool.query('SELECT session_id FROM weighbridge_sessions WHERE transaction_no = ?', [txNo]);
-      if (rows.length > 0) existingSessionId = rows[0].session_id;
+      const [rows] = await pool.query('SELECT * FROM weighbridge_sessions WHERE transaction_no = ? LIMIT 1', [txNo]);
+      if (rows.length > 0) existingSessionRow = rows[0];
     }
-    if (!existingSessionId && (b.sessionId || b.session_id)) {
+    if (!existingSessionRow && (b.sessionId || b.session_id)) {
       const sid = b.sessionId || b.session_id;
-      const [rows] = await pool.query('SELECT session_id FROM weighbridge_sessions WHERE session_id = ?', [sid]);
-      if (rows.length > 0) existingSessionId = rows[0].session_id;
+      const [rows] = await pool.query('SELECT * FROM weighbridge_sessions WHERE session_id = ? LIMIT 1', [sid]);
+      if (rows.length > 0) existingSessionRow = rows[0];
+    }
+    const existingSessionId = existingSessionRow?.session_id || null;
+
+    if (existingSessionRow && isLockedHistoricalOrCompletedSession(existingSessionRow) && !isAdminWeighmentEditor(caller)) {
+      return res.status(403).json({
+        error: 'Permission denied: Only Admin can modify completed or old weighment records.'
+      });
     }
 
     // Inward = farmer crop arriving (1st wt is Gross, 2nd wt is Tare)
@@ -2717,6 +3064,31 @@ app.post('/api/weighbridge/sessions', async (req, res) => {
       );
 
       await syncSessionToWeighSlip(txNo, b, existingSessionId, sessionStatus);
+      if (isLockedHistoricalOrCompletedSession(existingSessionRow) && caller) {
+        await pool.query(
+          `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
+           VALUES (?, NOW(), 'weighbridge', 'WEIGHMENT_ADMIN_EDIT', ?, 'Weighment Slip', ?, ?, 'warning', NOW())`,
+          [
+            makeAuditId('aud-wb'),
+            existingSessionId,
+            JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_name }),
+            `Admin edited completed/old Transaction #${txNo} (${vehNo})`,
+          ]
+        ).catch(() => {});
+      }
+      if (isCompleted && vehNo) {
+        recordAndEmitVehicleAlert({
+          direction: 'OUT',
+          vehicleRegNo: vehNo,
+          cameraId: 'cam_scale_1',
+          source: 'Weighbridge 2nd Weight Completed',
+          weightKg: Number(netWeight || secondWeight || 0),
+          slipNumber: `WS-${txNo}`,
+          material: b.material || b.product || '',
+          partyName: b.partyName || b.party_name || '',
+          details: `${vehNo} — 2nd weight completed (OUT)`,
+        }).catch(() => {});
+      }
       return res.status(200).json({ success: true, sessionId: existingSessionId, transactionNo: txNo, message: 'Weighbridge session updated' });
     }
 
@@ -2783,6 +3155,21 @@ app.post('/api/weighbridge/sessions', async (req, res) => {
     );
 
     await syncSessionToWeighSlip(txNo, b, sessionId, sessionStatus);
+    if (vehNo) {
+      recordAndEmitVehicleAlert({
+        direction: isCompleted ? 'OUT' : 'IN',
+        vehicleRegNo: vehNo,
+        cameraId: 'cam_scale_1',
+        source: isCompleted ? 'Weighbridge Completed' : 'Weighbridge 1st Weight (IN)',
+        weightKg: Number(netWeight || firstWeight || 0),
+        slipNumber: `WS-${txNo}`,
+        material: b.material || b.product || '',
+        partyName: b.partyName || b.party_name || '',
+        details: isCompleted
+          ? `${vehNo} — weighment completed (OUT)`
+          : `${vehNo} — arrived for 1st weight (IN)`,
+      }).catch(() => {});
+    }
     res.status(201).json({ success: true, sessionId, transactionNo: txNo, message: 'Weighbridge session created' });
   } catch (error) {
     console.error('Create weighbridge session error:', error);
@@ -2794,6 +3181,21 @@ app.post('/api/weighbridge/sessions', async (req, res) => {
 app.put('/api/weighbridge/sessions/:id', async (req, res) => {
   try {
     const b = req.body;
+    const caller = await getCallerRbacContext(req);
+    const isNumeric = /^\d+$/.test(req.params.id);
+    const [existingRows] = await pool.query(
+      isNumeric
+        ? 'SELECT * FROM weighbridge_sessions WHERE transaction_no = ? OR session_id = ? LIMIT 1'
+        : 'SELECT * FROM weighbridge_sessions WHERE session_id = ? LIMIT 1',
+      isNumeric ? [parseInt(req.params.id), req.params.id] : [req.params.id]
+    );
+    const existingRow = existingRows[0] || null;
+    if (existingRow && isLockedHistoricalOrCompletedSession(existingRow) && !isAdminWeighmentEditor(caller)) {
+      return res.status(403).json({
+        error: 'Permission denied: Only Admin can modify completed or old weighment records.'
+      });
+    }
+
     const updates = [];
     const params = [];
 
@@ -2834,17 +3236,29 @@ app.put('/api/weighbridge/sessions/:id', async (req, res) => {
 
     updates.push('updated_at = NOW()');
 
-    const isNumeric = /^\d+$/.test(req.params.id);
     if (isNumeric) {
       await pool.query(`UPDATE weighbridge_sessions SET ${updates.join(', ')} WHERE transaction_no = ? OR session_id = ?`, [...params, parseInt(req.params.id), req.params.id]);
     } else {
       await pool.query(`UPDATE weighbridge_sessions SET ${updates.join(', ')} WHERE session_id = ?`, [...params, req.params.id]);
     }
 
+    if (existingRow && isLockedHistoricalOrCompletedSession(existingRow) && caller) {
+      await pool.query(
+        `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
+         VALUES (?, NOW(), 'weighbridge', 'WEIGHMENT_ADMIN_EDIT', ?, 'Weighment Slip', ?, ?, 'warning', NOW())`,
+        [
+          makeAuditId('aud-wb'),
+          existingRow.session_id,
+          JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_name }),
+          `Admin edited completed/old Transaction #${existingRow.transaction_no} (${existingRow.vehicle_reg_no})`,
+        ]
+      ).catch(() => {});
+    }
+
     try {
       const [updatedRows] = await pool.query(
-        isNumeric 
-          ? 'SELECT * FROM weighbridge_sessions WHERE transaction_no = ? OR session_id = ?' 
+        isNumeric
+          ? 'SELECT * FROM weighbridge_sessions WHERE transaction_no = ? OR session_id = ?'
           : 'SELECT * FROM weighbridge_sessions WHERE session_id = ?',
         isNumeric ? [parseInt(req.params.id), req.params.id] : [req.params.id]
       );
@@ -3534,7 +3948,9 @@ app.get('/api/weighbridge/live-weight', async (req, res) => {
 
 // POST /api/weighbridge/third-party/push
 // Webhook for third-party weighbridge desktop applications / external bridges
-app.post('/api/weighbridge/third-party/push', (req, res) => {
+app.post('/api/weighbridge/third-party/push', async (req, res) => {
+  const caller = await requireAnyPermission(req, res, ['weighbridge:operate', 'device:tab_scales', 'config:manage'], 'Permission denied: Weighbridge weight push access required.');
+  if (!caller) return;
   try {
     const { weight = 0, weightQtl, unit = 'kg', stable = true, source = 'third_party_software' } = req.body;
     let numWeight = Math.max(0, Math.round(Number(weight) || 0));
@@ -3570,7 +3986,9 @@ app.post('/api/weighbridge/third-party/push', (req, res) => {
 
 // POST /api/weighbridge/third-party/zero
 // Reset live weight to 0 (00000)
-app.post('/api/weighbridge/third-party/zero', (req, res) => {
+app.post('/api/weighbridge/third-party/zero', async (req, res) => {
+  const caller = await requireAnyPermission(req, res, ['weighbridge:operate', 'device:tab_scales', 'config:manage'], 'Permission denied: Weighbridge scale zero access required.');
+  if (!caller) return;
   liveScaleReading = {
     weight: 0,
     weightQtl: 0,
@@ -3593,8 +4011,13 @@ app.post('/api/weighbridge/third-party/zero', (req, res) => {
 });
 
 // POST /api/weighbridge/third-party/simulate
-// Update simulated weight for testing
-app.post('/api/weighbridge/third-party/simulate', (req, res) => {
+// Update simulated weight for testing (disabled in production builds)
+app.post('/api/weighbridge/third-party/simulate', async (req, res) => {
+  if (IS_PROD) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  const caller = await requireAnyPermission(req, res, ['device:tab_scales', 'config:manage'], 'Permission denied: Scale simulation access required.');
+  if (!caller) return;
   const { weight, weightQtl, stable = true } = req.body;
   let numWeight = 24580;
   let numQtl = 245.80;
@@ -3725,6 +4148,8 @@ app.get('/api/weighbridge/device/config', async (req, res) => {
 // Updates active device configuration and immediately updates serial connection
 app.put('/api/weighbridge/device/config', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_scales', 'config:manage'], 'Permission denied: Weighbridge indicator configuration access required.');
+    if (!caller) return;
     const b = req.body;
     const deviceCode = b.deviceCode || b.device_code || 'VMS';
     const displayName = b.displayName || b.display_name || 'New VMS';
@@ -3859,6 +4284,8 @@ app.get('/api/weighbridge-devices', async (req, res) => {
 
 app.post('/api/weighbridge-devices', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_scales', 'config:manage'], 'Permission denied: Scale device management access required.');
+    if (!caller) return;
     const b = req.body;
     const id = b.id || `dev-wb-${Date.now().toString(36)}`;
     await pool.query(
@@ -3897,6 +4324,8 @@ app.post('/api/weighbridge-devices', async (req, res) => {
 
 app.put('/api/weighbridge-devices/:id', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_scales', 'config:manage'], 'Permission denied: Scale device management access required.');
+    if (!caller) return;
     const b = req.body;
     const targetId = req.params.id;
     await pool.query(
@@ -3943,6 +4372,8 @@ app.put('/api/weighbridge-devices/:id', async (req, res) => {
 
 app.delete('/api/weighbridge-devices/:id', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_scales', 'config:manage'], 'Permission denied: Scale device management access required.');
+    if (!caller) return;
     await pool.query('DELETE FROM weighbridge_devices WHERE id = ?', [req.params.id]);
     res.json({ success: true });
   } catch (error) {
@@ -3952,6 +4383,8 @@ app.delete('/api/weighbridge-devices/:id', async (req, res) => {
 
 app.post('/api/weighbridge-devices/:id/activate', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_scales', 'config:manage'], 'Permission denied: Scale device activation access required.');
+    if (!caller) return;
     await pool.query('UPDATE weighbridge_devices SET is_active = 0');
     await pool.query('UPDATE weighbridge_devices SET is_active = 1 WHERE id = ?', [req.params.id]);
     const [rows] = await pool.query('SELECT * FROM weighbridge_devices WHERE id = ?', [req.params.id]);
@@ -3976,6 +4409,8 @@ app.get('/api/printers', async (req, res) => {
 
 app.post('/api/printers', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_printers', 'config:manage'], 'Permission denied: Printer management access required.');
+    if (!caller) return;
     const b = req.body;
     const id = b.id || `prn-${Date.now().toString(36)}`;
     if (b.is_default) {
@@ -4011,6 +4446,8 @@ app.post('/api/printers', async (req, res) => {
 
 app.put('/api/printers/:id', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_printers', 'config:manage'], 'Permission denied: Printer management access required.');
+    if (!caller) return;
     const b = req.body;
     if (b.is_default) {
       await pool.query('UPDATE printer_devices SET is_default = 0 WHERE id != ?', [req.params.id]);
@@ -4047,6 +4484,8 @@ app.put('/api/printers/:id', async (req, res) => {
 
 app.delete('/api/printers/:id', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_printers', 'config:manage'], 'Permission denied: Printer management access required.');
+    if (!caller) return;
     await pool.query('DELETE FROM printer_devices WHERE id = ?', [req.params.id]);
     res.json({ success: true });
   } catch (error) {
@@ -4056,6 +4495,8 @@ app.delete('/api/printers/:id', async (req, res) => {
 
 app.post('/api/printers/:id/default', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_printers', 'config:manage'], 'Permission denied: Printer management access required.');
+    if (!caller) return;
     await pool.query('UPDATE printer_devices SET is_default = 0');
     await pool.query('UPDATE printer_devices SET is_default = 1 WHERE id = ?', [req.params.id]);
     res.json({ success: true });
@@ -4066,12 +4507,37 @@ app.post('/api/printers/:id/default', async (req, res) => {
 
 app.post('/api/printers/:id/test', async (req, res) => {
   try {
+    const caller = await requireAnyPermission(req, res, ['device:tab_printers', 'config:manage'], 'Permission denied: Printer test access required.');
+    if (!caller) return;
     const [rows] = await pool.query('SELECT * FROM printer_devices WHERE id = ?', [req.params.id]);
     if (rows.length === 0) return res.status(404).json({ error: 'Printer not found' });
     const prn = rows[0];
+
+    if (prn.connection_type === 'network_tcp' && prn.ip_address) {
+      const targetPort = Number(prn.port) || 9100;
+      const reachable = await new Promise((resolve) => {
+        const sock = new net.Socket();
+        sock.setTimeout(2000);
+        sock.on('connect', () => { sock.destroy(); resolve(true); });
+        sock.on('timeout', () => { sock.destroy(); resolve(false); });
+        sock.on('error', () => { sock.destroy(); resolve(false); });
+        sock.connect(targetPort, prn.ip_address);
+      });
+      if (!reachable) {
+        return res.status(502).json({
+          success: false,
+          error: `Printer ${prn.name} unreachable at ${prn.ip_address}:${targetPort}`
+        });
+      }
+      return res.json({
+        success: true,
+        message: `Printer ${prn.name} (${prn.type}) reachable at ${prn.ip_address}:${targetPort}.`
+      });
+    }
+
     res.json({
       success: true,
-      message: `Test print job successfully spooled to ${prn.name} (${prn.type}) via ${prn.connection_type}.`
+      message: `Printer profile verified for ${prn.name} (${prn.type}) via ${prn.connection_type}. Physical printing uses the host print spooler.`
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -4290,7 +4756,16 @@ app.get('/api/weighbridge/slips', async (req, res) => {
 app.post('/api/weighbridge/slips', async (req, res) => {
   try {
     const b = req.body;
+    const caller = await getCallerRbacContext(req);
     const slipNumber = b.slipNumber || `SLIP-${new Date().getFullYear()}-${Math.floor(Math.random() * 9000 + 1000)}`;
+    if (b.slipNumber) {
+      const [existingSlips] = await pool.query('SELECT * FROM weigh_slips WHERE slip_number = ? LIMIT 1', [slipNumber]);
+      if (existingSlips.length > 0 && isLockedHistoricalOrCompletedSession(existingSlips[0]) && !isAdminWeighmentEditor(caller)) {
+        return res.status(403).json({
+          error: 'Permission denied: Only Admin can modify completed or old weighment records.'
+        });
+      }
+    }
 
     let compName = b.companyName || b.firmName || '';
     let compAddr = b.companyAddress || '';
@@ -4572,10 +5047,23 @@ app.get('/api/reports/fields', async (req, res) => {
 
 // POST /api/reports/fields/config
 app.post('/api/reports/fields/config', async (req, res) => {
+  const caller = await getCallerRbacContext(req);
+  if (!caller) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  const userId = req.body.userId || 'default';
+  const canEditTarget =
+    caller.isSuperAdmin ||
+    caller.permissions.includes('reports:export') ||
+    caller.permissions.includes('config:manage') ||
+    userId === caller.user.id;
+  if (!canEditTarget) {
+    return res.status(403).json({ error: 'Permission denied: Report configuration access required.' });
+  }
+
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const userId = req.body.userId || 'default';
     const reportType = req.body.reportType || 'weighment_report';
     const fields = req.body.fields || [];
 
@@ -4625,12 +5113,18 @@ app.get('/api/reports/filter-options', async (req, res) => {
     const [users] = await pool.query(
       `SELECT DISTINCT name, username FROM users WHERE status = 'active' ORDER BY name ASC`
     );
+    const [qualRows] = await pool.query(
+      `SELECT DISTINCT quality FROM weighbridge_sessions WHERE quality IS NOT NULL AND quality != '' ORDER BY quality ASC`
+    );
+    const defaultGrades = ['Grade A', 'Grade B', 'Grade C', 'Grade D'];
+    const qualities = Array.from(new Set([...defaultGrades, ...qualRows.map((q) => q.quality)]));
 
     res.json({
       parties: parties.map(p => p.party_name),
       products: products.map(p => p.material),
       statuses: ['Inward', 'Outward'],
-      users: users.map(u => u.name)
+      users: users.map(u => u.name),
+      qualities,
     });
   } catch (error) {
     console.error('Get report filter options error:', error);
@@ -4638,66 +5132,82 @@ app.get('/api/reports/filter-options', async (req, res) => {
   }
 });
 
+function buildReportWhereClause(q = {}) {
+  const {
+    dateFrom,
+    dateTo,
+    partyName,
+    product,
+    status,
+    quality,
+    transNoFrom,
+    transNoTo,
+    vehicleNo,
+    fwUser,
+    swUser,
+  } = q;
+
+  let whereClause = ' WHERE 1=1';
+  const params = [];
+
+  if (dateFrom) {
+    whereClause += ' AND (DATE(first_weight_time) >= ? OR (first_weight_time IS NULL AND DATE(created_at) >= ?))';
+    params.push(dateFrom, dateFrom);
+  }
+  if (dateTo) {
+    whereClause += ' AND (DATE(first_weight_time) <= ? OR (first_weight_time IS NULL AND DATE(created_at) <= ?))';
+    params.push(dateTo, dateTo);
+  }
+  if (partyName && partyName !== 'all') {
+    whereClause += ' AND party_name = ?';
+    params.push(partyName);
+  }
+  if (product && product !== 'all') {
+    whereClause += ' AND material = ?';
+    params.push(product);
+  }
+  if (status && status !== 'all') {
+    whereClause += ' AND status = ?';
+    params.push(status);
+  }
+  if (quality && quality !== 'all') {
+    if (quality === 'Unspecified') {
+      whereClause += " AND (quality IS NULL OR TRIM(quality) = '')";
+    } else {
+      whereClause += ' AND quality = ?';
+      params.push(quality);
+    }
+  }
+  if (transNoFrom) {
+    whereClause += ' AND transaction_no >= ?';
+    params.push(parseInt(transNoFrom));
+  }
+  if (transNoTo) {
+    whereClause += ' AND transaction_no <= ?';
+    params.push(parseInt(transNoTo));
+  }
+  if (vehicleNo) {
+    whereClause += ' AND vehicle_reg_no LIKE ?';
+    params.push(`%${vehicleNo}%`);
+  }
+  if (fwUser && fwUser !== 'all') {
+    whereClause += ' AND (fw_user = ? OR operator_name = ?)';
+    params.push(fwUser, fwUser);
+  }
+  if (swUser && swUser !== 'all') {
+    whereClause += ' AND sw_user = ?';
+    params.push(swUser);
+  }
+
+  return { whereClause, params };
+}
+
 // GET /api/reports/search
 app.get('/api/reports/search', async (req, res) => {
   try {
-    const {
-      dateFrom,
-      dateTo,
-      partyName,
-      product,
-      status,
-      transNoFrom,
-      transNoTo,
-      vehicleNo,
-      fwUser,
-      swUser,
-      firstDateWise
-    } = req.query;
-
-    let query = 'SELECT * FROM weighbridge_sessions WHERE 1=1';
-    const params = [];
-
-    if (dateFrom) {
-      query += ' AND (DATE(first_weight_time) >= ? OR (first_weight_time IS NULL AND DATE(created_at) >= ?))';
-      params.push(dateFrom, dateFrom);
-    }
-    if (dateTo) {
-      query += ' AND (DATE(first_weight_time) <= ? OR (first_weight_time IS NULL AND DATE(created_at) <= ?))';
-      params.push(dateTo, dateTo);
-    }
-    if (partyName && partyName !== 'all') {
-      query += ' AND party_name = ?';
-      params.push(partyName);
-    }
-    if (product && product !== 'all') {
-      query += ' AND material = ?';
-      params.push(product);
-    }
-    if (status && status !== 'all') {
-      query += ' AND status = ?';
-      params.push(status);
-    }
-    if (transNoFrom) {
-      query += ' AND transaction_no >= ?';
-      params.push(parseInt(transNoFrom));
-    }
-    if (transNoTo) {
-      query += ' AND transaction_no <= ?';
-      params.push(parseInt(transNoTo));
-    }
-    if (vehicleNo) {
-      query += ' AND vehicle_reg_no LIKE ?';
-      params.push(`%${vehicleNo}%`);
-    }
-    if (fwUser && fwUser !== 'all') {
-      query += ' AND (fw_user = ? OR operator_name = ?)';
-      params.push(fwUser, fwUser);
-    }
-    if (swUser && swUser !== 'all') {
-      query += ' AND sw_user = ?';
-      params.push(swUser);
-    }
+    const { firstDateWise } = req.query;
+    const { whereClause, params } = buildReportWhereClause(req.query);
+    let query = `SELECT * FROM weighbridge_sessions${whereClause}`;
 
     if (firstDateWise === 'true' || firstDateWise === true || firstDateWise === '1') {
       query += ' ORDER BY COALESCE(first_weight_time, created_at) ASC, transaction_no ASC';
@@ -4724,52 +5234,7 @@ app.get('/api/reports/search', async (req, res) => {
 // GET /api/reports/party-totals
 app.get('/api/reports/party-totals', async (req, res) => {
   try {
-    const {
-      dateFrom,
-      dateTo,
-      partyName,
-      product,
-      status,
-      transNoFrom,
-      transNoTo,
-      vehicleNo
-    } = req.query;
-
-    let whereClause = ' WHERE 1=1';
-    const params = [];
-
-    if (dateFrom) {
-      whereClause += ' AND (DATE(first_weight_time) >= ? OR (first_weight_time IS NULL AND DATE(created_at) >= ?))';
-      params.push(dateFrom, dateFrom);
-    }
-    if (dateTo) {
-      whereClause += ' AND (DATE(first_weight_time) <= ? OR (first_weight_time IS NULL AND DATE(created_at) <= ?))';
-      params.push(dateTo, dateTo);
-    }
-    if (partyName && partyName !== 'all') {
-      whereClause += ' AND party_name = ?';
-      params.push(partyName);
-    }
-    if (product && product !== 'all') {
-      whereClause += ' AND material = ?';
-      params.push(product);
-    }
-    if (status && status !== 'all') {
-      whereClause += ' AND status = ?';
-      params.push(status);
-    }
-    if (transNoFrom) {
-      whereClause += ' AND transaction_no >= ?';
-      params.push(parseInt(transNoFrom));
-    }
-    if (transNoTo) {
-      whereClause += ' AND transaction_no <= ?';
-      params.push(parseInt(transNoTo));
-    }
-    if (vehicleNo) {
-      whereClause += ' AND vehicle_reg_no LIKE ?';
-      params.push(`%${vehicleNo}%`);
-    }
+    const { whereClause, params } = buildReportWhereClause(req.query);
 
     const query = `
       SELECT 
@@ -4845,52 +5310,7 @@ app.get('/api/reports/party-totals', async (req, res) => {
 // GET /api/reports/vehicle-stats (Vehicle Trip Frequency & Historical Fleet Analytics)
 app.get('/api/reports/vehicle-stats', async (req, res) => {
   try {
-    const {
-      dateFrom,
-      dateTo,
-      partyName,
-      product,
-      status,
-      transNoFrom,
-      transNoTo,
-      vehicleNo
-    } = req.query;
-
-    let whereClause = ' WHERE 1=1';
-    const params = [];
-
-    if (dateFrom) {
-      whereClause += ' AND (DATE(first_weight_time) >= ? OR (first_weight_time IS NULL AND DATE(created_at) >= ?))';
-      params.push(dateFrom, dateFrom);
-    }
-    if (dateTo) {
-      whereClause += ' AND (DATE(first_weight_time) <= ? OR (first_weight_time IS NULL AND DATE(created_at) <= ?))';
-      params.push(dateTo, dateTo);
-    }
-    if (partyName && partyName !== 'all') {
-      whereClause += ' AND party_name = ?';
-      params.push(partyName);
-    }
-    if (product && product !== 'all') {
-      whereClause += ' AND material = ?';
-      params.push(product);
-    }
-    if (status && status !== 'all') {
-      whereClause += ' AND status = ?';
-      params.push(status);
-    }
-    if (transNoFrom) {
-      whereClause += ' AND transaction_no >= ?';
-      params.push(parseInt(transNoFrom));
-    }
-    if (transNoTo) {
-      whereClause += ' AND transaction_no <= ?';
-      params.push(parseInt(transNoTo));
-    }
-    if (vehicleNo) {
-      whereClause += ' AND vehicle_reg_no LIKE ?';
-      params.push(`%${vehicleNo}%`);
-    }
+    const { whereClause, params } = buildReportWhereClause(req.query);
 
     const query = `
       SELECT 
@@ -5070,7 +5490,7 @@ app.get('/api/audit-logs', async (req, res) => {
 app.post('/api/audit-logs', async (req, res) => {
   try {
     const b = req.body;
-    const id = b.id || `aud-${Date.now()}`;
+    const id = b.id || makeAuditId('aud');
 
     await pool.query(
       `INSERT INTO audit_logs (
@@ -5253,7 +5673,7 @@ app.post('/api/auth/login', async (req, res) => {
         `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
          VALUES (?, NOW(), 'auth', 'LOGIN', ?, 'User Session', ?, ?, 'info', NOW())`,
         [
-          `aud-${Date.now()}`,
+          makeAuditId('aud'),
           user.id,
           JSON.stringify({ id: user.id, name: user.name, role: user.role_name }),
           `User ${user.username} logged in successfully from IP ${req.ip || '127.0.0.1'}`
@@ -5323,7 +5743,7 @@ app.post('/api/auth/logout', async (req, res) => {
           `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
            VALUES (?, NOW(), 'auth', 'LOGOUT', ?, 'User Session', ?, ?, 'info', NOW())`,
           [
-            `aud-${Date.now()}`,
+            makeAuditId('aud'),
             payload.userId,
             JSON.stringify({ id: payload.userId, name: payload.username, role: payload.roleId }),
             `User ${payload.username} logged out`
@@ -5414,7 +5834,7 @@ app.post('/api/auth/users', async (req, res) => {
       await pool.query(
         `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
          VALUES (?, NOW(), 'users', 'USER_CREATED', ?, 'User Account', ?, ?, 'info', NOW())`,
-        [`aud-${Date.now()}`, id, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `User ${b.name} (${b.username}) created`]
+        [makeAuditId('aud'), id, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `User ${b.name} (${b.username}) created`]
       );
     } catch (e) {}
 
@@ -5478,7 +5898,7 @@ app.put('/api/auth/users/:id', async (req, res) => {
       await pool.query(
         `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
          VALUES (?, NOW(), 'users', 'USER_UPDATED', ?, 'User Account', ?, ?, 'info', NOW())`,
-        [`aud-${Date.now()}`, req.params.id, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `User ID ${req.params.id} updated`]
+        [makeAuditId('aud'), req.params.id, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `User ID ${req.params.id} updated`]
       );
     } catch (e) {}
 
@@ -5515,7 +5935,7 @@ app.delete('/api/auth/users/:id', async (req, res) => {
       await pool.query(
         `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
          VALUES (?, NOW(), 'users', 'USER_DELETED', ?, 'User Account', ?, ?, 'warning', NOW())`,
-        [`aud-${Date.now()}`, userId, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `User ${u.name} (@${u.username}) deleted`]
+        [makeAuditId('aud'), userId, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `User ${u.name} (@${u.username}) deleted`]
       );
     } catch (e) {}
 
@@ -5584,7 +6004,7 @@ app.post('/api/auth/roles', async (req, res) => {
       await pool.query(
         `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
          VALUES (?, NOW(), 'roles', 'ROLE_CREATED', ?, 'Security Role', ?, ?, 'info', NOW())`,
-        [`aud-${Date.now()}`, roleId, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `Security Role ${b.name} created`]
+        [makeAuditId('aud'), roleId, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `Security Role ${b.name} created`]
       );
     } catch (e) {}
 
@@ -5643,7 +6063,7 @@ app.put('/api/auth/roles/:id', async (req, res) => {
       await pool.query(
         `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
          VALUES (?, NOW(), 'roles', 'ROLE_UPDATED', ?, 'Security Role', ?, ?, 'info', NOW())`,
-        [`aud-${Date.now()}`, req.params.id, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `Security Role ${req.params.id} updated`]
+        [makeAuditId('aud'), req.params.id, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `Security Role ${req.params.id} updated`]
       );
     } catch (e) {}
 
@@ -5688,7 +6108,7 @@ app.delete('/api/auth/roles/:id', async (req, res) => {
       await pool.query(
         `INSERT INTO audit_logs (id, timestamp, module, action, entity_id, entity_type, performed_by, details, severity, created_at)
          VALUES (?, NOW(), 'roles', 'ROLE_DELETED', ?, 'Security Role', ?, ?, 'warning', NOW())`,
-        [`aud-${Date.now()}`, roleId, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `Security Role ${rows[0].name} deleted`]
+        [makeAuditId('aud'), roleId, JSON.stringify({ id: caller.user.id, name: caller.user.name, role: caller.user.role_id }), `Security Role ${rows[0].name} deleted`]
       );
     } catch (e) {}
 
@@ -5977,7 +6397,7 @@ app.post('/api/auth/change-password', async (req, res) => {
         `INSERT INTO audit_logs (id, timestamp, user_id, user_name, action, module, details, status)
          VALUES (?, NOW(), ?, ?, ?, ?, ?, ?)`,
         [
-          `AUD-PWD-${Date.now()}`,
+          makeAuditId('aud-pwd'),
           user.id,
           user.name,
           'PASSWORD_CHANGED',
@@ -6158,6 +6578,54 @@ for (const dPath of candidateDistPaths) {
   }
 }
 
+const ENABLE_HARDWARE_POLLERS = process.env.ENABLE_HARDWARE_POLLERS !== 'false';
+const SNAPSHOT_RETENTION_DAYS = Math.max(1, Number(process.env.SNAPSHOT_RETENTION_DAYS) || 7);
+let httpServer = null;
+let snapshotCleanupTimer = null;
+let isShuttingDown = false;
+
+function pruneOldSnapshots() {
+  try {
+    if (!fs.existsSync(snapshotsDir)) return;
+    const cutoffMs = Date.now() - SNAPSHOT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+    for (const entry of fs.readdirSync(snapshotsDir)) {
+      if (!/\.(jpg|jpeg|png)$/i.test(entry)) continue;
+      const fullPath = path.join(snapshotsDir, entry);
+      const st = fs.statSync(fullPath);
+      if (st.isFile() && st.mtimeMs < cutoffMs) {
+        fs.unlinkSync(fullPath);
+      }
+    }
+  } catch (err) {
+    console.warn('[Snapshots] Retention cleanup note:', err.message);
+  }
+}
+
+async function gracefulShutdown(signal = 'SIGTERM') {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`🛑 Graceful shutdown triggered (${signal})...`);
+  try {
+    if (snapshotCleanupTimer) {
+      clearInterval(snapshotCleanupTimer);
+      snapshotCleanupTimer = null;
+    }
+    disconnectAllMjpegClients(true);
+    ftpAnprWatcher.stop();
+    await cloudSyncService.close();
+    await ventekSerialService.close();
+    if (httpServer) {
+      await new Promise((resolve) => httpServer.close(() => resolve()));
+    }
+    await pool.end().catch(() => {});
+  } catch (err) {
+    console.warn('Shutdown cleanup warning:', err.message);
+  }
+}
+
+process.on('SIGINT', () => { gracefulShutdown('SIGINT').finally(() => process.exit(0)); });
+process.on('SIGTERM', () => { gracefulShutdown('SIGTERM').finally(() => process.exit(0)); });
+
 // Start server
 async function startServer() {
   // Test database connection
@@ -6175,36 +6643,43 @@ async function startServer() {
   if (ENABLE_MEDIAMTX) {
     checkAndStartMediaMtx();
   }
+
+  pruneOldSnapshots();
+  snapshotCleanupTimer = setInterval(pruneOldSnapshots, 60 * 60 * 1000);
   
-  // Start Ventek Weighbridge serial integration service
-  ventekSerialService.start();
-  
-  // Start FTP ANPR camera watcher and sync new FTP detections to gate cache
-  ftpAnprWatcher.onDetection((detection) => {
-    if (detection && detection.vehicleRegNo) {
-      if ((detection.sortTime || Date.now()) > gateVehicleClearedAt) {
-        gateVehicleClearedAt = 0;
+  if (ENABLE_HARDWARE_POLLERS) {
+    // Start Ventek Weighbridge serial integration service
+    ventekSerialService.start();
+    
+    // Start FTP ANPR camera watcher and sync new FTP detections to gate cache
+    ftpAnprWatcher.onDetection((detection) => {
+      if (detection && detection.vehicleRegNo) {
+        if ((detection.sortTime || Date.now()) > gateVehicleClearedAt) {
+          gateVehicleClearedAt = 0;
+        }
+        if (isPlatform1CameraId(detection.cameraId, detection.source)) {
+          latestPlatform1VehicleCache = detection;
+        }
+        latestGateVehicleCache = detection;
+        recordAndEmitVehicleAlert({
+          direction: 'IN',
+          vehicleRegNo: detection.vehicleRegNo,
+          cameraId: detection.cameraId || 'cam_gate_1',
+          source: detection.source || 'FTP ANPR Camera',
+          confidence: detection.confidence || 0.98,
+          imageUrl: detection.imageUrl || detection.evidenceImageUrl || '',
+        }).catch(() => {});
       }
-      if (isPlatform1CameraId(detection.cameraId, detection.source)) {
-        latestPlatform1VehicleCache = detection;
-      }
-      latestGateVehicleCache = detection;
-      recordAndEmitVehicleAlert({
-        direction: 'IN',
-        vehicleRegNo: detection.vehicleRegNo,
-        cameraId: detection.cameraId || 'cam_gate_1',
-        source: detection.source || 'FTP ANPR Camera',
-        confidence: detection.confidence || 0.98,
-        imageUrl: detection.imageUrl || detection.evidenceImageUrl || '',
-      }).catch(() => {});
-    }
-  });
-  ftpAnprWatcher.start();
+    });
+    ftpAnprWatcher.start();
+  } else {
+    console.log('ℹ️ Hardware pollers disabled (ENABLE_HARDWARE_POLLERS=false)');
+  }
   
   // Start automated Edge-to-Server MySQL Synchronization Service (Every 5 minutes)
   await cloudSyncService.initialize();
   
-  app.listen(PORT, () => {
+  httpServer = app.listen(PORT, () => {
     console.log(`🚀 Server running on http://localhost:${PORT}`);
     console.log(`📊 API endpoints available at http://localhost:${PORT}/api`);
     console.log(`🎯 ANPR endpoints available at http://localhost:${PORT}/api/anpr`);

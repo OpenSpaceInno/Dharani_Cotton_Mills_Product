@@ -171,12 +171,10 @@ export function LiveANPRDetector({
       return;
     }
 
-    console.log(`[${cameraId}] ANPR detection started - capturing frames every 2 seconds`);
-    console.log(`[${cameraId}] Video element ready:`, {
-      width: videoElement.videoWidth,
-      height: videoElement.videoHeight,
-      readyState: videoElement.readyState,
-      paused: videoElement.paused,
+    console.log(`[${cameraId}] ANPR detection started`, {
+      videoWidth: videoElement?.videoWidth || imageElement?.naturalWidth || 0,
+      videoHeight: videoElement?.videoHeight || imageElement?.naturalHeight || 0,
+      readyState: videoElement?.readyState ?? (imageElement?.complete ? 4 : 0),
     });
 
     // Frame capture is available on-demand via manual capture or slow monitoring

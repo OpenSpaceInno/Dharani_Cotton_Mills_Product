@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { api } from '@/lib/api';
+import { getAuthToken } from '@/lib/authStorage';
 import { useAuth } from '@/hooks/useAuth';
 import { useMobileApp } from './MobileShell';
 import {
@@ -49,6 +50,10 @@ export default function MobileGateMonitor() {
 
   useEffect(() => {
     loadGateFeed(selectedCamId, false);
+    const intervalId = setInterval(() => {
+      loadGateFeed(selectedCamId, true);
+    }, 60000);
+    return () => clearInterval(intervalId);
   }, [selectedCamId, loadGateFeed]);
 
   useEffect(() => {
@@ -58,7 +63,7 @@ export default function MobileGateMonitor() {
   }, [alertCounter, selectedCamId, loadGateFeed]);
 
   const activeToken =
-    token || (typeof window !== 'undefined' ? localStorage.getItem('rmc_auth_token') : '') || '';
+    token || getAuthToken() || '';
   const origin = api.getOrigin();
 
   const resolveMediaUrl = (u?: string) => {
@@ -73,12 +78,24 @@ export default function MobileGateMonitor() {
     return full;
   };
 
-  const liveMjpegUrl = `${api.getBaseUrl()}/cameras/${encodeURIComponent(selectedCamId)}/stream.mjpeg?fps=3&t=${streamKey}${
+  const liveMjpegUrl = `${api.getBaseUrl()}/cameras/${encodeURIComponent(selectedCamId)}/stream.mjpeg?fps=3&stream=sub&t=${streamKey}${
     activeToken ? `&token=${encodeURIComponent(activeToken)}` : ''
   }`;
 
+  const formatMobileCameraName = (cam?: { id?: string; name?: string }) => {
+    const id = String(cam?.id || '').toLowerCase();
+    const raw = String(cam?.name || '').trim();
+    if (id === 'cam_gate_1' || /gate\s*1\s*inbound|entry\s*gate/i.test(raw)) {
+      return 'Entry Gate Camera';
+    }
+    if (id === 'cam_scale_1' || /weighbridge\s*scale\s*overhead|platform\s*1/i.test(raw)) {
+      return 'Weighbridge Platform 1';
+    }
+    return raw || 'Entry Gate Camera';
+  };
+
   const selectedCameraObj = feed.cameras.find((c) => c.id === selectedCamId);
-  const activeCameraName = selectedCameraObj?.name || 'Entry Gate Camera';
+  const activeCameraName = formatMobileCameraName(selectedCameraObj || { id: selectedCamId });
   const latestCapture = feed.events.find((e) => e.imageUrl) || null;
   const latestVehicleEvent = feed.events[0] || null;
   const latestFallbackUrl = latestCapture?.imageUrl ? resolveMediaUrl(latestCapture.imageUrl) : '';
@@ -95,8 +112,7 @@ export default function MobileGateMonitor() {
       {/* Title + Refresh */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-base font-bold text-slate-100">Gate Monitor</h1>
-          <p className="text-xs text-slate-400">Live 3 FPS camera feed &amp; FTP captures</p>
+          <h1 className="text-base font-bold text-slate-100">Camera Feed</h1>
         </div>
         <button
           type="button"
@@ -127,7 +143,7 @@ export default function MobileGateMonitor() {
                   : 'bg-slate-900 text-slate-300 border-slate-800'
               }`}
             >
-              {cam.name}
+              {formatMobileCameraName(cam)}
             </button>
           ))}
         </div>

@@ -9,6 +9,7 @@ import {
   encryptSecret,
   isEncryptedSecret,
   isMaskedPlaceholder,
+  maskRtspUrl,
 } from './security.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -342,8 +343,8 @@ async function initializeDatabase() {
     await dbConnection.query(`
       INSERT IGNORE INTO device_rtsp_config (device_id, url, direct_url, password, hls_proxy_url, stream_path, port, enabled)
       VALUES 
-        ('cam_gate_1', 'rtsp://admin:••••••••@192.168.10.201:554/ch1/main/av_stream', 'rtsp://admin:••••••••@192.168.10.201:554/ch1/main/av_stream', ?, 'http://localhost:8888/cam1/', '/ch1/main/av_stream', 554, 1),
-        ('cam_scale_1', 'rtsp://admin:••••••••@192.168.10.202:554/ch1/main/av_stream', 'rtsp://admin:••••••••@192.168.10.202:554/ch1/main/av_stream', ?, 'http://localhost:8888/cam2/', '/ch1/main/av_stream', 554, 1)
+        ('cam_gate_1', 'rtsp://admin:••••••••@192.168.10.201:554/ch1/sub/av_stream', 'rtsp://admin:••••••••@192.168.10.201:554/ch1/sub/av_stream', ?, 'http://localhost:8888/cam1/', '/ch1/sub/av_stream', 554, 1),
+        ('cam_scale_1', 'rtsp://admin:••••••••@192.168.10.202:554/Streaming/Channels/102', 'rtsp://admin:••••••••@192.168.10.202:554/Streaming/Channels/102', ?, 'http://localhost:8888/cam2/', '/Streaming/Channels/102', 554, 1)
     `, [defaultRtspEnc, defaultRtspEnc]);
 
     // Auto-heal camera_devices.ip_address if placeholder/malformed IP differs from configured RTSP host
@@ -477,6 +478,24 @@ async function initializeDatabase() {
       encryptSecret(process.env.FTP_BACKUP_PASSWORD || process.env.FTP_PASSWORD || 'Password@123'),
     ]);
 
+    // Ensure Platform 1 (dharani2), Entry Gate (dharani1), and Platform 2 (dharani3) camera FTP accounts exist
+    const camFtpDefaults = [
+      { id: 'ftp-dharani2', name: 'ANPR Camera 2 (Platform 1)', user: process.env.FTP_PLATFORM1_USER || 'dharani2', pass: process.env.FTP_PLATFORM1_PASSWORD || process.env.FTP_PASSWORD || 'Password@123' },
+      { id: 'ftp-mwqdh8ns', name: 'ANPR Camera 1', user: process.env.FTP_CAMERA_USER || 'dharani1', pass: process.env.FTP_CAMERA_PASSWORD || process.env.FTP_PASSWORD || 'Password@123' },
+      { id: 'ftp-mwqd8zht', name: 'ANPR Camera 3', user: process.env.FTP_PLATFORM2_USER || 'dharani3', pass: process.env.FTP_PLATFORM2_PASSWORD || process.env.FTP_PASSWORD || 'Password@123' },
+    ];
+    for (const c of camFtpDefaults) {
+      const [existingCamFtp] = await dbConnection.query('SELECT id FROM ftp_configs WHERE username = ? LIMIT 1', [c.user]);
+      if (existingCamFtp.length === 0) {
+        await dbConnection.query(
+          `INSERT IGNORE INTO ftp_configs
+            (id, name, host, port, username, password, remote_dir, secure, passive, is_active, status, purpose)
+           VALUES (?, ?, ?, ?, ?, ?, '/', 0, 1, 1, 'online', 'anpr_snapshots')`,
+          [c.id, c.name, process.env.FTP_HOST || 'ftp.activitsol.com', Number(process.env.FTP_PORT) || 2121, c.user, encryptSecret(c.pass)]
+        );
+      }
+    }
+
     // Encrypt any plaintext credentials stored in ftp_configs & device_rtsp_config
     try {
       const [ftpRows] = await dbConnection.query('SELECT id, password FROM ftp_configs');
@@ -509,12 +528,8 @@ async function initializeDatabase() {
             nextPass = process.env.RTSP_DEFAULT_PASSWORD;
           }
         }
-        const maskedUrl = typeof r.url === 'string'
-          ? r.url.replace(/(rtsp:\/\/[^:]+:)[^@]+(@)/i, '$1••••••••$2')
-          : r.url;
-        const maskedDirect = typeof r.direct_url === 'string'
-          ? r.direct_url.replace(/(rtsp:\/\/[^:]+:)[^@]+(@)/i, '$1••••••••$2')
-          : r.direct_url;
+        const maskedUrl = typeof r.url === 'string' ? maskRtspUrl(r.url) : r.url;
+        const maskedDirect = typeof r.direct_url === 'string' ? maskRtspUrl(r.direct_url) : r.direct_url;
         const encryptedPass = (nextPass && !isMaskedPlaceholder(nextPass))
           ? (isEncryptedSecret(nextPass) ? nextPass : encryptSecret(nextPass))
           : nextPass;
@@ -891,7 +906,9 @@ async function initializeDatabase() {
       { name: 'first_weight_date', type: "DATE DEFAULT NULL" },
       { name: 'second_weight_date', type: "DATE DEFAULT NULL" },
       { name: 'nett_weight', type: "DECIMAL(10,2) DEFAULT NULL" },
-      { name: 'admin_name', type: "VARCHAR(100) DEFAULT ''" }
+      { name: 'admin_name', type: "VARCHAR(100) DEFAULT ''" },
+      { name: 'created_at', type: 'DATETIME DEFAULT CURRENT_TIMESTAMP' },
+      { name: 'updated_at', type: 'DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP' }
     ];
 
     for (const col of requiredSlipCols) {

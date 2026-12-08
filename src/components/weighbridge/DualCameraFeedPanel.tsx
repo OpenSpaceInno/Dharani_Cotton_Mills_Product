@@ -3,6 +3,8 @@ import { Camera, RefreshCw, CheckCircle2, Eye, Scan, Maximize2, Play, Activity, 
 import Hls from 'hls.js';
 import { Evidence } from '@/types/weighbridge';
 import { api } from '@/lib/api';
+import { getAuthToken } from '@/lib/authStorage';
+import { startSubstreamFrameLoop } from '@/lib/substreamPoller';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWeighbridgeSimulatedFeeds } from './useWeighbridgeSimulatedFeeds';
 
@@ -262,6 +264,7 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
   });
   const [mjpegEnabled, setMjpegEnabled] = useState<Record<number, boolean>>({ 0: true, 1: true, 2: true });
   const [mjpegLoaded, setMjpegLoaded] = useState<Record<number, boolean>>({});
+  const [frameUrls, setFrameUrls] = useState<Record<number, string>>({});
 
   const [activePreview, setActivePreview] = useState<string | null>(null);
 
@@ -361,7 +364,7 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
         }
         const camId = camerasRef.current[index]?.id || defaultSlug;
         try {
-          const activeToken = authToken || localStorage.getItem('rmc_auth_token');
+          const activeToken = authToken || getAuthToken();
           const probeRes = await fetch(`/api/cameras/${encodeURIComponent(camId)}/snapshot?probe=1`, {
             headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined,
           });
@@ -423,15 +426,42 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
     }
   }, [authToken]);
 
-  // Mount & initialize all camera feeds directly via FFmpeg MJPEG relay (fallback canvas stays active until frame arrives)
+  const startFeedRef = useRef(startFeed);
+  startFeedRef.current = startFeed;
+  const stopFeedRef = useRef(stopFeed);
+  stopFeedRef.current = stopFeed;
+
+  // Mount & initialize all 3 camera sub-streams via 3 FPS hub-backed snapshot loop (zero stuck HTTP sockets)
   useEffect(() => {
-    cameras.forEach((_, idx) => {
-      startFeed(idx);
-    });
-    setMjpegCacheBust(Date.now());
     setMjpegEnabled({ 0: true, 1: true, 2: true });
+    setMjpegLoaded({});
+    setFrameUrls({});
+
+    const stopPollers: Array<() => void> = [];
+    cameras.forEach((cam, idx) => {
+      startFeedRef.current(idx);
+      const stop = startSubstreamFrameLoop({
+        cameraId: cam.id,
+        fps: 3,
+        stream: 'sub',
+        token: authToken,
+        onFrame: (url) => {
+          setFrameUrls((prev) => ({ ...prev, [idx]: url }));
+          setMjpegLoaded((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
+          stopFeedRef.current(idx);
+          setStreamStatuses((prev) => (prev[idx] === 'connected' ? prev : { ...prev, [idx]: 'connected' }));
+        },
+        onError: () => {
+          setMjpegLoaded((prev) => (prev[idx] === false ? prev : { ...prev, [idx]: false }));
+          setStreamStatuses((prev) => (prev[idx] === 'connecting' ? prev : { ...prev, [idx]: 'connecting' }));
+          startFeedRef.current(idx);
+        },
+      });
+      stopPollers.push(stop);
+    });
 
     return () => {
+      stopPollers.forEach((stop) => stop());
       cameras.forEach((_, idx) => {
         if (reconnectTimers.current[idx]) {
           clearTimeout(reconnectTimers.current[idx]);
@@ -443,22 +473,20 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
           } catch (e) {}
           hlsInstances.current[idx] = null;
         }
-        if (imgRefs.current[idx]) {
-          imgRefs.current[idx]!.src = '';
-        }
       });
+      setFrameUrls({});
     };
-  }, [cameras, authToken]);
+  }, [cameras, authToken, mjpegCacheBust]);
 
   // Helper to fetch a live camera JPEG frame from backend FFmpeg RTSP capture
   const fetchLiveRtspSnapshotImage = useCallback(async (camId: string): Promise<HTMLImageElement | null> => {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
-      const authToken = localStorage.getItem('rmc_auth_token');
+      const activeTok = getAuthToken();
       const res = await fetch(`/api/cameras/${encodeURIComponent(camId)}/snapshot?fresh=1`, {
         signal: controller.signal,
-        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        headers: activeTok ? { Authorization: `Bearer ${activeTok}` } : undefined,
       });
       clearTimeout(timer);
       if (!res.ok) return null;
@@ -662,7 +690,7 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
       };
     },
     fetchDetectedPlate: () => {
-      return cameras[0]?.plateSample || vehicleRegNo || '';
+      return cameras[0]?.plateSample || '';
     },
   }), [cameras, captureFrame]);
 
@@ -776,7 +804,7 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
               <div className="flex items-center gap-1.5 text-[11px] font-mono">
                 <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Live 1080P</span>
+                  <span>Sub · 3 FPS</span>
                 </span>
               </div>
             </div>
@@ -803,29 +831,13 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
                 />
               )}
 
-              {/* Live FFmpeg MJPEG Relay */}
-              {mjpegEnabled[idx] && (
+              {/* Live 3 FPS FFmpeg Sub-Stream Display */}
+              {mjpegEnabled[idx] && frameUrls[idx] && (
                 <img
-                  key={`${mjpegCacheBust}-${authToken || ''}`}
                   ref={el => { imgRefs.current[idx] = el; }}
-                  src={`/api/cameras/${encodeURIComponent(cam.id)}/stream.mjpeg?fps=3&t=${mjpegCacheBust}${(() => { const t = authToken || localStorage.getItem('rmc_auth_token'); return t ? `&token=${encodeURIComponent(t)}` : ''; })()}`}
+                  src={frameUrls[idx]}
                   alt={cam.name}
                   className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${mjpegLoaded[idx] ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'}`}
-                  onLoad={() => {
-                    setMjpegLoaded(prev => ({ ...prev, [idx]: true }));
-                    stopFeed(idx);
-                    setStreamStatuses(prev => ({ ...prev, [idx]: 'connected' }));
-                  }}
-                  onError={() => {
-                    setMjpegLoaded(prev => ({ ...prev, [idx]: false }));
-                    setStreamStatuses(prev => ({ ...prev, [idx]: 'connecting' }));
-                    startFeed(idx);
-                    if (reconnectTimers.current[idx]) clearTimeout(reconnectTimers.current[idx]);
-                    reconnectTimers.current[idx] = setTimeout(() => {
-                      setMjpegCacheBust(Date.now());
-                      setMjpegEnabled(prev => ({ ...prev, [idx]: true }));
-                    }, 3500);
-                  }}
                 />
               )}
 
@@ -838,7 +850,7 @@ export const DualCameraFeedPanel = forwardRef<DualCameraFeedPanelHandle, DualCam
                 <span className="text-neutral-500">•</span>
                 <span>3 FPS</span>
                 <span className="text-neutral-500">•</span>
-                <span>1080P</span>
+                <span>SUB</span>
               </div>
 
 

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { useCompany } from '@/contexts/CompanyContext';
+import { isAdminMobileEligible } from '@/types/auth';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -12,11 +13,12 @@ import {
   User as UserIcon, 
   Eye, 
   EyeOff, 
-  ArrowRight
+  ArrowRight,
+  Globe
 } from 'lucide-react';
 
 export default function Login() {
-  const { login, isLoading } = useAuth();
+  const { user, role, isAuthenticated, login, logout, isLoading } = useAuth();
   const { company } = useCompany();
   const navigate = useNavigate();
   const location = useLocation();
@@ -27,14 +29,39 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isAdminRemoteApp, setIsAdminRemoteApp] = useState(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('client') === 'admin';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const electronApi = (window as any)?.electronAPI;
+    if (electronApi?.getAppMode) {
+      electronApi.getAppMode().then((mode: string) => {
+        if (mode === 'admin-remote') setIsAdminRemoteApp(true);
+      }).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isAuthenticated && user) {
+      if (isAdminRemoteApp && !isAdminMobileEligible(user, role)) {
+        setError('Access Denied: Remote Admin Console is strictly restricted to Admin and Super Admin accounts.');
+        logout();
+        return;
+      }
+      navigate(from, { replace: true });
+    }
+  }, [isAuthenticated, user, role, isAdminRemoteApp, navigate, from, logout]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     const res = await login({ username, password });
-    if (res.success) {
-      navigate(from, { replace: true });
-    } else {
+    if (!res.success) {
       setError(res.error || 'Authentication failed');
     }
   };
@@ -115,8 +142,21 @@ export default function Login() {
           <Card className="border border-border shadow-sm">
             <form onSubmit={handleSubmit}>
               <CardHeader className="pb-4">
-                <CardTitle className="text-base font-semibold">User Authentication</CardTitle>
-                <CardDescription>Enter your assigned plant username or email</CardDescription>
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-base font-semibold">
+                    {isAdminRemoteApp ? 'Remote Admin Authentication' : 'User Authentication'}
+                  </CardTitle>
+                  {isAdminRemoteApp && (
+                    <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-500 gap-1">
+                      <Globe className="h-3 w-3" /> Cloud Server
+                    </Badge>
+                  )}
+                </div>
+                <CardDescription>
+                  {isAdminRemoteApp
+                    ? 'Sign in with your Admin or Super Admin credentials'
+                    : 'Enter your assigned plant username or email'}
+                </CardDescription>
               </CardHeader>
 
               <CardContent className="space-y-4">

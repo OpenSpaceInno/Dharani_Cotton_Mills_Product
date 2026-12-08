@@ -10,6 +10,8 @@
     "build:ui": "vite build",
     "build:dev": "vite build --mode development",
     "build:portable": "vite build && electron-builder --config electron-builder.json",
+    "build:user": "vite build && electron-builder --config electron-builder.json",
+    "build:admin": "vite build && electron-builder --config electron-builder-admin.json",
     "electron:dev": "electron .",
     "lint": "eslint .",
     "preview": "vite preview"

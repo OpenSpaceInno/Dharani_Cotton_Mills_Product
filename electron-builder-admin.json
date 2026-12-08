@@ -1,0 +1,67 @@
+{
+  "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
+  "appId": "com.dharani.weighbridge.admin.desktop",
+  "productName": "Dharani Admin Console",
+  "electronVersion": "45.4.1",
+  "copyright": "Copyright © 2026 Dharani Weighbridge",
+  "extraMetadata": {
+    "name": "dharani-admin-console",
+    "dharaniAppMode": "admin-remote",
+    "dharaniRemoteUrl": "https://s2s26mxiceiwaixpqp6mz9pk.213.210.37.249.sslip.io"
+  },
+  "directories": {
+    "output": "release/admin"
+  },
+  "compression": "normal",
+  "electronLanguages": ["en-US", "en"],
+  "asar": false,
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    ".env",
+    "build/icon.ico",
+    "build/icon.png",
+    "public/favicon.ico",
+    "!node_modules/**/*",
+    "!server/**/*",
+    "!android/**/*",
+    "!src/**/*",
+    "!scripts/**/*",
+    "!docker/**/*",
+    "!docs/**/*",
+    "!**/*.md",
+    "!**/*.map",
+    "!**/*.ts",
+    "!**/*.log"
+  ],
+  "win": {
+    "icon": "build/icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      },
+      {
+        "target": "dir",
+        "arch": ["x64"]
+      }
+    ],
+    "requestedExecutionLevel": "asInvoker"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "deleteAppDataOnUninstall": false,
+    "installerIcon": "build/icon.ico",
+    "uninstallerIcon": "build/icon.ico",
+    "installerHeaderIcon": "build/icon.ico",
+    "shortcutName": "Dharani Cotton Mills - Admin",
+    "artifactName": "Dharani_Admin_Setup_${version}.exe"
+  },
+  "portable": {
+    "artifactName": "Dharani_Admin_Portable_${version}.exe"
+  }
+}

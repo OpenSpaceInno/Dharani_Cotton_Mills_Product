@@ -338,6 +338,29 @@ router.post('/push', async (req, res) => {
       let unchangedCount = 0;
 
       for (const row of rows) {
+        if (tableName.toLowerCase() === 'weigh_slips' && validColSet.has('id') && pkCols.has('id')) {
+          let existingId = null;
+          if (row.session_id) {
+            const [m] = await connection.query('SELECT id FROM weigh_slips WHERE session_id = ? LIMIT 1', [row.session_id]);
+            if (m.length > 0) existingId = m[0].id;
+          }
+          if (!existingId && row.slip_number) {
+            const [m] = await connection.query('SELECT id FROM weigh_slips WHERE slip_number = ? LIMIT 1', [row.slip_number]);
+            if (m.length > 0) existingId = m[0].id;
+          }
+          if (existingId) {
+            const updatePairs = updateCols.map((c) => `\`${c}\` = ?`).join(', ');
+            const updateVals = updateCols.map((c) => sanitizeValueForMysql(row[c]));
+            const [updRes] = await connection.query(
+              `UPDATE \`weigh_slips\` SET ${updatePairs} WHERE id = ?`,
+              [...updateVals, existingId]
+            );
+            if (updRes.changedRows > 0) updatedCount++;
+            else unchangedCount++;
+            continue;
+          }
+        }
+
         const values = validCols.map((col) => sanitizeValueForMysql(row[col]));
         const placeholders = validCols.map(() => '?').join(', ');
         const sql = `INSERT INTO \`${tableName}\` (${colListSql}) VALUES (${placeholders}) ON DUPLICATE KEY UPDATE ${updateListSql}`;
@@ -406,6 +429,112 @@ router.post('/push', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   } finally {
     connection.release();
+  }
+});
+
+// ============================================================================
+// GET /api/sync/pull
+// Server-to-Local incremental pull endpoint for plant nodes
+// Returns changed rows strictly using server-side DATETIME cursor comparisons.
+// ============================================================================
+const PULLABLE_TABLES = [
+  'roles',
+  'company_settings',
+  'users',
+  'weighbridge_sessions',
+  'weigh_slips',
+  'anpr_events',
+  'anpr_evidence',
+  'mobile_alerts',
+  'audit_logs',
+];
+
+router.get('/pull', requireSyncAuth, async (req, res) => {
+  try {
+    let cursors = {};
+    if (req.query.cursors) {
+      try {
+        cursors = JSON.parse(String(req.query.cursors));
+      } catch {
+        cursors = {};
+      }
+    }
+    const batchLimit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
+
+    const [existingTableRows] = await pool.query('SHOW TABLES');
+    const existingTableSet = new Set(existingTableRows.map((r) => Object.values(r)[0].toLowerCase()));
+
+    const tables = {};
+    const nextCursors = {};
+    let hasMore = false;
+
+    for (const tableName of PULLABLE_TABLES) {
+      if (!existingTableSet.has(tableName.toLowerCase())) continue;
+
+      const [colRows] = await pool.query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+        [tableName]
+      );
+      const colSet = new Set(colRows.map((c) => c.COLUMN_NAME.toLowerCase()));
+
+      let orderCol = null;
+      if (colSet.has('updated_at')) orderCol = 'updated_at';
+      else if (colSet.has('created_at')) orderCol = 'created_at';
+      else if (colSet.has('timestamp')) orderCol = 'timestamp';
+
+      const rawCursor = typeof cursors[tableName] === 'string' ? cursors[tableName].trim() : '';
+      const sinceCursor = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(rawCursor)
+        ? rawCursor.replace('T', ' ')
+        : '2000-01-01 00:00:00';
+
+      let rows = [];
+      if (orderCol) {
+        const [fetched] = await pool.query(
+          `SELECT *, DATE_FORMAT(\`${orderCol}\`, '%Y-%m-%d %H:%i:%s') AS __sync_ts
+           FROM \`${tableName}\`
+           WHERE \`${orderCol}\` > ?
+           ORDER BY \`${orderCol}\` ASC
+           LIMIT ?`,
+          [sinceCursor, batchLimit]
+        );
+        rows = fetched || [];
+      } else if (!rawCursor || sinceCursor <= '2000-01-01 00:00:00') {
+        const [fetched] = await pool.query(`SELECT * FROM \`${tableName}\` LIMIT ?`, [batchLimit]);
+        rows = fetched || [];
+      }
+
+      if (rows.length > 0) {
+        if (orderCol && rows.length >= batchLimit) {
+          hasMore = true;
+        }
+        let maxTs = sinceCursor;
+        const cleanedRows = rows.map((row) => {
+          const copy = { ...row };
+          if (copy.__sync_ts && String(copy.__sync_ts) > maxTs) {
+            maxTs = String(copy.__sync_ts);
+          }
+          delete copy.__sync_ts;
+          if (tableName === 'company_settings' && typeof copy.logo_url === 'string' && copy.logo_url.length > 60000) {
+            copy.logo_url = '/logo.png';
+          }
+          return copy;
+        });
+        tables[tableName] = cleanedRows;
+        nextCursors[tableName] = orderCol ? maxTs : new Date().toISOString().slice(0, 19).replace('T', ' ');
+      }
+    }
+
+    res.json({
+      success: true,
+      tables,
+      nextCursors,
+      hasMore,
+      serverTime: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('[Sync Pull] Error:', error);
+    res.status(500).json({ success: false, error: error.message });
   }
 });
 

@@ -24,7 +24,7 @@ export function cleanCameraSourceLabel(source = '', cameraId = '') {
     c === 'cam_scale_1' ||
     /platform\s*1|scale\s*overhead|dharani2|192\.168\.10\.202/i.test(s)
   ) {
-    return 'Weighbridge Scale Overhead Cam';
+    return 'Weighbridge Platform 1';
   }
   if (
     c === 'cam_gate_3' ||
@@ -90,11 +90,25 @@ export async function resolveFtpProfileForCamera(pool, cameraId = 'cam_gate_1') 
     ftps.find((f) => String(f.name || '').toLowerCase().includes(wantedNameToken)) ||
     ftps.find((f) => String(f.username || '').toLowerCase() === wantedUser && Number(f.secure) === 0) ||
     ftps.find((f) => String(f.username || '').toLowerCase() === wantedUser) ||
-    ftps.find((f) => Number(f.is_active) === 1) ||
-    ftps[0] ||
     null;
 
-  if (!matched) return null;
+  if (!matched) {
+    const fallbackPass = decryptSecret(process.env.FTP_PASSWORD || '');
+    if (!fallbackPass) return null;
+    const port = Number(process.env.FTP_PORT) || 2121;
+    return {
+      id: `fallback_${wantedUser}`,
+      host: process.env.FTP_HOST || 'ftp.activitsol.com',
+      port,
+      user: wantedUser,
+      password: fallbackPass,
+      remoteDir: '/',
+      secure: false,
+      cameraId: cam.device_id || cameraId,
+      cameraName: cam.name || cleanCameraSourceLabel('', cameraId),
+      ipPrefix: preferredIpPrefix,
+    };
+  }
 
   const password = decryptSecret(matched.password || '') || decryptSecret(process.env.FTP_PASSWORD || '');
   const port = Number(matched.port) || 2121;
@@ -156,7 +170,7 @@ export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_
         continue;
       }
 
-      const parsed = ftpAnprWatcher.parseFileName(item.name, item.modifiedAt || item.rawModifiedAt);
+      const parsed = ftpAnprWatcher.parseFileName(item.name, item.modifiedAt || item.rawModifiedAt, profile.cameraId);
       if (parsed) {
         cropEvents.push({
           ...parsed,
@@ -229,6 +243,30 @@ export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_
   } finally {
     client.close();
   }
+}
+
+/**
+ * Refresh and fetch FTP image listings across all configured camera FTP locations (dharani1, dharani2, dharani3).
+ */
+export async function refreshAllFtpCameraLocations(pool, { refresh = true, limit = 15 } = {}) {
+  const [cams] = await pool.query(
+    'SELECT device_id FROM camera_devices ORDER BY created_at ASC'
+  );
+  const camIds = Array.from(
+    new Set([
+      ...cams.map((c) => c.device_id).filter(Boolean),
+      'cam_gate_1',
+      'cam_scale_1',
+      'cam_gate_3',
+    ])
+  );
+  const results = await Promise.all(
+    camIds.map(async (id) => ({
+      cameraId: id,
+      ...(await listRecentFtpCapturesForCamera(pool, id, { refresh, limit })),
+    }))
+  );
+  return results;
 }
 
 /**

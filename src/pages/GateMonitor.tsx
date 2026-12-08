@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-import { LogIn, Activity, Loader2, RefreshCw, CloudDownload, Trash2, Camera } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { LogIn, Loader2, CloudDownload, Trash2, Camera } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 
 const GateMonitor = () => {
+  const navigate = useNavigate();
   const { canAccessRoute, hasPermission, role, user } = useAuth();
   const isGateOperator = role?.id === "gate_operator" || user?.roleId === "gate_operator";
   const canConfigureDevices = canAccessRoute("/device-config") || hasPermission("config:manage");
@@ -18,10 +20,12 @@ const GateMonitor = () => {
   const { cameras, initialized } = useGateCameras();
   const [dbInitialized, setDbInitialized] = useState(false);
   const [checkingDb, setCheckingDb] = useState(true);
+  const [initializingDb, setInitializingDb] = useState(false);
   const [detectedPlate, setDetectedPlate] = useState<string>("");
   const [detectedConfidence, setDetectedConfidence] = useState<number>(0);
   const [detectedTimestamp, setDetectedTimestamp] = useState<string>("");
-  const [isConnected] = useState(true);
+  const [detectedSource, setDetectedSource] = useState<string>("");
+  const [vehicleOnPlatform, setVehicleOnPlatform] = useState<boolean>(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const manualCaptureRef = useRef<(() => void) | null>(null);
   const lastPlateRef = useRef<string>("");
@@ -56,6 +60,8 @@ const GateMonitor = () => {
       setDetectedPlate('');
       setDetectedConfidence(0);
       setDetectedTimestamp('');
+      setDetectedSource('');
+      setVehicleOnPlatform(false);
       if (hadPlate) {
         try {
           localStorage.removeItem('rmc_gate_latest_vehicle');
@@ -68,13 +74,15 @@ const GateMonitor = () => {
 
     const fetchLatestGate = async () => {
       try {
-        const res = await api.getLatestGateVehicle();
+        const res = await api.getLatestGateVehicle('gate');
         if (!active) return;
-        if (res && res.success && res.vehicleRegNo && res.vehicleOnPlatform !== false) {
+        if (res && res.success && res.vehicleRegNo) {
           lastPlateRef.current = res.vehicleRegNo;
           setDetectedPlate(res.vehicleRegNo);
           setDetectedConfidence(res.confidence || 0.98);
           setDetectedTimestamp(res.timestamp || '');
+          setDetectedSource(res.source || '');
+          setVehicleOnPlatform(Boolean(res.vehicleOnPlatform));
         } else {
           clearActivePlate();
         }
@@ -121,8 +129,19 @@ const GateMonitor = () => {
     }
   };
 
-  const initializeDatabase = () => {
-    window.location.href = '/database-setup';
+  const initializeDatabase = async () => {
+    try {
+      setInitializingDb(true);
+      await api.initDatabase();
+      toast.success("Database tables initialized successfully.");
+      await checkDatabaseTables();
+    } catch (err: any) {
+      toast.error("Database Initialization Failed", {
+        description: err?.message || "Could not initialize database tables.",
+      });
+    } finally {
+      setInitializingDb(false);
+    }
   };
 
   // Sync latest existing detection from FTP Camera
@@ -134,14 +153,16 @@ const GateMonitor = () => {
         const plate = res.detection.vehicleRegNo;
         const imageUrl = res.detection.imageUrl || res.detection.evidenceImageUrl || (res.detection.fileName ? `/snapshots/${res.detection.fileName}` : '');
         setDetectedPlate(plate);
-        setDetectedConfidence(0.98);
-        handlePlateDetected(plate, 0.98, imageUrl);
+        setDetectedConfidence(res.detection.confidence || 0.98);
+        setDetectedTimestamp(res.detection.timestamp || '');
+        setDetectedSource(res.detection.source || 'FTP Camera Sync');
+        await handlePlateDetected(plate, res.detection.confidence || 0.98, imageUrl, res.detection.cameraId || 'cam_scale_1');
         toast.success(`FTP Camera Synced: ${plate}`, {
-          description: `Real vehicle detected from FTP file ${res.detection.fileName || 'camera upload'}`,
+          description: `Vehicle detected from FTP file ${res.detection.fileName || 'camera upload'}`,
         });
       } else {
         toast.info("FTP Polled", {
-          description: "No new vehicle detection files found on FTP server.",
+          description: "No vehicle detection files found on FTP server.",
         });
       }
     } catch (err: any) {
@@ -169,33 +190,32 @@ const GateMonitor = () => {
     } catch (err) {}
   };
 
-  // Handle plate detection from Weighbridge Platform 1 live camera (192.168.10.202)
+  // Handle plate detection from Gate / Weighbridge Platform 1 camera
   const handlePlateDetected = async (plate: string, confidence: number, imageUrl?: string, cameraId?: string) => {
-    const hasPlatform1 = cameras.some(isPlatform1Camera);
-    const matchedCam = cameras.find(c => c.id === cameraId || (c as any).device_id === cameraId);
-    if (hasPlatform1 && cameraId && !isPlatform1Camera(matchedCam || { id: cameraId })) {
-      return;
-    }
-
     const cleanPlate = plate.replace(/\s+/g, '').toUpperCase();
     const resolvedCamId = cameraId || 'cam_scale_1';
+    const matchedCam = cameras.find(c => c.id === resolvedCamId || (c as any).device_id === resolvedCamId);
+    const sourceLabel = isPlatform1Camera(matchedCam || { id: resolvedCamId })
+      ? 'Weighbridge Platform 1 Camera (192.168.10.202)'
+      : (matchedCam?.name || 'Entry Gate Camera');
 
     try {
       await api.postLatestGateVehicle({
         vehicleRegNo: cleanPlate,
         confidence,
         cameraId: resolvedCamId,
-        source: 'Weighbridge Platform 1 Camera (192.168.10.202)',
+        source: sourceLabel,
         imageUrl: imageUrl || ''
       });
 
-      // Only display if a vehicle is currently active on the weighbridge platform
-      const latest = await api.getLatestGateVehicle().catch(() => null);
-      if (latest && latest.success && latest.vehicleRegNo && latest.vehicleOnPlatform !== false) {
+      const latest = await api.getLatestGateVehicle('gate').catch(() => null);
+      if (latest && latest.success && latest.vehicleRegNo) {
         lastPlateRef.current = latest.vehicleRegNo;
         setDetectedPlate(latest.vehicleRegNo);
         setDetectedConfidence(latest.confidence || confidence);
         setDetectedTimestamp(latest.timestamp || '');
+        setDetectedSource(latest.source || sourceLabel);
+        setVehicleOnPlatform(Boolean(latest.vehicleOnPlatform));
 
         try {
           localStorage.setItem('rmc_gate_latest_vehicle', JSON.stringify({
@@ -218,10 +238,6 @@ const GateMonitor = () => {
         window.dispatchEvent(new CustomEvent('rmc_gate_vehicle_detected', {
           detail: { vehicleRegNo: latest.vehicleRegNo, confidence: latest.confidence || confidence, imageUrl: imageUrl || '' }
         }));
-      } else {
-        setDetectedPlate('');
-        setDetectedConfidence(0);
-        setDetectedTimestamp('');
       }
     } catch (err) {
       console.warn('Could not post gate vehicle to backend:', err);
@@ -283,7 +299,8 @@ const GateMonitor = () => {
               <p className="text-sm text-muted-foreground">
                 This is a one-time setup that will create the necessary tables for camera configuration and RTSP streaming.
               </p>
-              <Button onClick={initializeDatabase}>
+              <Button onClick={initializeDatabase} disabled={initializingDb}>
+                {initializingDb ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
                 Initialize Database
               </Button>
             </div>
@@ -310,6 +327,29 @@ const GateMonitor = () => {
               </Badge>
             </div>
           </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleSyncFtpNow}
+            disabled={isProcessing}
+            className="gap-1.5"
+          >
+            {isProcessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <CloudDownload className="h-4 w-4" />}
+            Sync FTP
+          </Button>
+          {detectedPlate && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleClearVehicle}
+              className="gap-1.5 text-muted-foreground hover:text-destructive"
+            >
+              <Trash2 className="h-4 w-4" />
+              Clear
+            </Button>
+          )}
         </div>
       </div>
 
@@ -338,7 +378,7 @@ const GateMonitor = () => {
               </p>
             </div>
             {canConfigureDevices ? (
-              <Button onClick={() => window.location.href = '/device-config'} className="gap-2">
+              <Button onClick={() => navigate('/device-config')} className="gap-2">
                 Configure Cameras Now
               </Button>
             ) : (
@@ -366,6 +406,10 @@ const GateMonitor = () => {
           plateNumber={detectedPlate}
           confidence={detectedConfidence}
           timestamp={detectedTimestamp}
+          source={detectedSource}
+          vehicleOnPlatform={vehicleOnPlatform}
+          onManualCapture={handleManualCapture}
+          isProcessing={isProcessing}
         />
       </div>
     </div>

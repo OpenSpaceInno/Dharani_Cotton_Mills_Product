@@ -41,6 +41,7 @@ const Dashboard: React.FC = () => {
     scale,
     pendingQueue,
     productBreakdown,
+    qualityBreakdown,
     recentScans,
     hourlyData,
     recentTransactions,
@@ -69,6 +70,22 @@ const Dashboard: React.FC = () => {
       : "admin";
 
   const [activePerspective, setActivePerspective] = useState<string>(defaultPerspective);
+  const [selectedQualityFilter, setSelectedQualityFilter] = useState<string>("all");
+
+  const filteredQualityBreakdown = React.useMemo(() => {
+    const base = Array.isArray(qualityBreakdown) && qualityBreakdown.length > 0
+      ? qualityBreakdown
+      : ['Grade A', 'Grade B', 'Grade C', 'Grade D'].map((grade) => ({
+          grade,
+          count: 0,
+          completedCount: 0,
+          netKg: 0,
+          netQtl: 0,
+          sharePct: 0,
+        }));
+    if (selectedQualityFilter === "all") return base;
+    return base.filter((q) => q.grade === selectedQualityFilter);
+  }, [qualityBreakdown, selectedQualityFilter]);
 
   // Sync default perspective when user or role changes
   useEffect(() => {
@@ -384,49 +401,70 @@ const Dashboard: React.FC = () => {
               </CardContent>
             </Card>
 
-            {/* Card 4: System Infrastructure & Cloud Sync */}
+            {/* Card 4: Cotton Quality Report (Grades A/B/C/D + Filter) */}
             <Card className="hover:shadow-md transition-shadow">
-              <CardHeader className="pb-2.5">
-                <div className="flex items-center justify-between">
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Server className="h-4 w-4 text-purple-500" />
-                    Plant Edge Connectivity
+                    <Layers className="h-4 w-4 text-purple-500" />
+                    Cotton Quality Report
                   </CardTitle>
-                  <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <select
+                    value={selectedQualityFilter}
+                    onChange={(e) => setSelectedQualityFilter(e.target.value)}
+                    aria-label="Filter cotton quality grade"
+                    className="h-7 rounded-md border border-input bg-background px-2 text-[11px] font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                  >
+                    <option value="all">All Grades</option>
+                    {Array.from(
+                      new Set([
+                        "Grade A",
+                        "Grade B",
+                        "Grade C",
+                        "Grade D",
+                        ...qualityBreakdown.map((q) => q.grade),
+                      ])
+                    ).map((grade) => (
+                      <option key={grade} value={grade}>
+                        {grade}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <CardDescription className="text-xs">
-                  Hardware bridges and cloud synchronization
+                  Grade-wise net cotton weight &amp; slip summary
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
-                <div className="flex items-center justify-between p-2 rounded-md bg-muted/40 border">
-                  <span className="text-muted-foreground">Digital Scale:</span>
-                  <Badge variant="outline" className="text-[10px] text-emerald-600 border-emerald-500/30">
-                    COM3 @ 2400 baud
-                  </Badge>
-                </div>
-
-                <div className="flex items-center justify-between p-2 rounded-md bg-muted/40 border">
-                  <span className="text-muted-foreground">ANPR Cameras:</span>
-                  <Badge variant="outline" className="text-[10px] text-emerald-600 border-emerald-500/30">
-                    {systemHealth.camerasOnline}/{systemHealth.totalCameras} Online
-                  </Badge>
-                </div>
-
-                <div className="flex items-center justify-between p-2 rounded-md bg-muted/40 border">
-                  <span className="text-muted-foreground">Edge Cloud Sync:</span>
-                  <Badge variant="outline" className="text-[10px] text-blue-600 border-blue-500/30">
-                    Connected
-                  </Badge>
+                <div className="space-y-2 max-h-[145px] overflow-y-auto pr-1">
+                  {filteredQualityBreakdown.map((item) => (
+                    <div key={item.grade} className="space-y-1 p-1.5 rounded-md bg-muted/40 border">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-foreground">{item.grade}</span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          <strong className="text-foreground">{Number(item.netQtl || 0).toFixed(2)} Qtl</strong> · {item.count} {item.count === 1 ? "slip" : "slips"}
+                        </span>
+                      </div>
+                      <Progress value={item.sharePct || 0} className="h-1.5" />
+                    </div>
+                  ))}
                 </div>
 
                 <div className="pt-2 border-t flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span>Audit Logs Today: {systemHealth.auditCountToday}</span>
+                  <span>
+                    Filtered: {selectedQualityFilter === "all" ? "All Grades" : selectedQualityFilter}
+                  </span>
                   <span
-                    className="text-primary hover:underline cursor-pointer"
-                    onClick={() => navigate("/settings")}
+                    className="text-primary font-medium hover:underline cursor-pointer"
+                    onClick={() =>
+                      navigate(
+                        selectedQualityFilter === "all"
+                          ? "/reports?tab=quality"
+                          : `/reports?tab=quality&quality=${encodeURIComponent(selectedQualityFilter)}`
+                      )
+                    }
                   >
-                    Settings →
+                    View Quality Report →
                   </span>
                 </div>
               </CardContent>

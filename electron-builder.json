@@ -1,11 +1,15 @@
 {
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
-  "appId": "com.dharani.weighbridge",
-  "productName": "Dharani Weighbridge System",
+  "appId": "com.dharani.weighbridge.user",
+  "productName": "Dharani Weighbridge User",
   "electronVersion": "45.4.1",
   "copyright": "Copyright © 2026 Dharani Weighbridge",
+  "extraMetadata": {
+    "name": "dharani-weighbridge-user",
+    "dharaniAppMode": "user-plant"
+  },
   "directories": {
-    "output": "release"
+    "output": "release/user"
   },
   "compression": "normal",
   "electronLanguages": ["en-US", "en"],
@@ -85,10 +89,10 @@
     "installerIcon": "build/icon.ico",
     "uninstallerIcon": "build/icon.ico",
     "installerHeaderIcon": "build/icon.ico",
-    "shortcutName": "Dharani Cotton Mills",
-    "artifactName": "Dharani_Weighbridge_Setup_${version}.exe"
+    "shortcutName": "Dharani Cotton Mills - User",
+    "artifactName": "Dharani_Weighbridge_User_Setup_${version}.exe"
   },
   "portable": {
-    "artifactName": "Dharani_Weighbridge_Portable_${version}.exe"
+    "artifactName": "Dharani_Weighbridge_User_Portable_${version}.exe"
   }
 }

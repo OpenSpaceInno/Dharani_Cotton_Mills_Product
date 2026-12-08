@@ -9,6 +9,7 @@ import {
 import {
   cleanCameraSourceLabel,
   listRecentFtpCapturesForCamera,
+  refreshAllFtpCameraLocations,
   fetchFtpImageBuffer,
 } from '../mobile-ftp-helper.js';
 
@@ -198,75 +199,106 @@ function formatMobileSlip(row) {
   };
 }
 
+function toIstDateStr(val) {
+  if (!val) return '';
+  const d = val instanceof Date ? val : new Date(val);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
 // GET /api/mobile/dashboard
 router.get('/dashboard', async (req, res) => {
   try {
-    const [slipStats] = await pool.query(`
-      SELECT
-        COUNT(*) AS totalSlips,
-        SUM(CASE WHEN LOWER(COALESCE(status,'')) = 'completed' THEN 1 ELSE 0 END) AS completedSlips,
-        SUM(CASE WHEN LOWER(COALESCE(status,'')) != 'completed' THEN 1 ELSE 0 END) AS pendingSlips,
-        COALESCE(SUM(CASE WHEN LOWER(COALESCE(status,'')) = 'completed' THEN COALESCE(nett_weight, net_weight, 0) ELSE 0 END), 0) AS totalNetKg
-      FROM weigh_slips
-      WHERE DATE(created_at) = CURDATE()
-    `);
+    const todayIst = toIstDateStr(new Date());
 
-    const [alertStats] = await pool.query(`
-      SELECT
-        SUM(CASE WHEN direction = 'IN' THEN 1 ELSE 0 END) AS vehiclesInToday,
-        SUM(CASE WHEN direction = 'OUT' THEN 1 ELSE 0 END) AS vehiclesOutToday
-      FROM mobile_alerts
-      WHERE DATE(created_at) = CURDATE()
-    `);
+    const [[recentSlips], [recentSessions], [alertStats], [hourlyRows], [recentAlerts], [latestAnpr], [uniqueVehicleRows]] =
+      await Promise.all([
+        pool.query('SELECT * FROM weigh_slips ORDER BY created_at DESC LIMIT 300'),
+        pool.query('SELECT * FROM weighbridge_sessions ORDER BY created_at DESC LIMIT 300'),
+        pool.query(`
+          SELECT
+            SUM(CASE WHEN direction = 'IN' THEN 1 ELSE 0 END) AS vehiclesInToday,
+            SUM(CASE WHEN direction = 'OUT' THEN 1 ELSE 0 END) AS vehiclesOutToday
+          FROM mobile_alerts
+          WHERE DATE(created_at) = CURDATE()
+             OR DATE(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 330 MINUTE)) = DATE(DATE_ADD(created_at, INTERVAL 330 MINUTE))
+        `),
+        pool.query(`
+          SELECT
+            HOUR(created_at) AS hr,
+            SUM(CASE WHEN direction = 'IN' THEN 1 ELSE 0 END) AS inCount,
+            SUM(CASE WHEN direction = 'OUT' THEN 1 ELSE 0 END) AS outCount
+          FROM mobile_alerts
+          WHERE DATE(created_at) = CURDATE()
+          GROUP BY HOUR(created_at)
+          ORDER BY hr ASC
+        `),
+        pool.query('SELECT * FROM mobile_alerts ORDER BY created_at DESC LIMIT 6'),
+        pool.query(`
+          SELECT e.*, ev.file_url
+          FROM anpr_events e
+          LEFT JOIN anpr_evidence ev ON e.event_id = ev.event_id
+          ORDER BY e.id DESC
+          LIMIT 1
+        `),
+        pool.query(`
+          SELECT COUNT(DISTINCT plate) AS vehiclesTotalToday FROM (
+            SELECT REPLACE(UPPER(vehicle_reg_no), ' ', '') AS plate FROM mobile_alerts WHERE DATE(created_at) = CURDATE()
+            UNION
+            SELECT REPLACE(UPPER(vehicle_reg_no), ' ', '') AS plate FROM anpr_events WHERE DATE(COALESCE(timestamp, created_at)) = CURDATE()
+            UNION
+            SELECT REPLACE(UPPER(COALESCE(vehicle_no, vehicle_reg_no, '')), ' ', '') AS plate FROM weigh_slips WHERE DATE(COALESCE(second_weight_time, created_at)) = CURDATE()
+            UNION
+            SELECT REPLACE(UPPER(COALESCE(vehicle_reg_no, '')), ' ', '') AS plate FROM weighbridge_sessions WHERE DATE(COALESCE(second_weight_time, updated_at, created_at)) = CURDATE()
+          ) t WHERE plate IS NOT NULL AND plate != ''
+        `),
+      ]);
 
-    const [hourlyRows] = await pool.query(`
-      SELECT
-        HOUR(created_at) AS hr,
-        SUM(CASE WHEN direction = 'IN' THEN 1 ELSE 0 END) AS inCount,
-        SUM(CASE WHEN direction = 'OUT' THEN 1 ELSE 0 END) AS outCount
-      FROM mobile_alerts
-      WHERE DATE(created_at) = CURDATE()
-      GROUP BY HOUR(created_at)
-      ORDER BY hr ASC
-    `);
+    // Merge weigh_slips + weighbridge_sessions deduplicated by transaction_no (or unique row key)
+    const txMap = new Map();
+    const ingestRow = (r, sourceTable) => {
+      const txKey = r.transaction_no ? `tx_${r.transaction_no}` : `${sourceTable}_${r.slip_number || r.session_id || r.id}`;
+      const existing = txMap.get(txKey);
+      const st = String(r.status || '').toLowerCase();
+      const w1 = Number(r.first_weight ?? r.tare_weight ?? 0);
+      const w2 = Number(r.second_weight ?? r.gross_weight ?? 0);
+      const net = Number(r.nett_weight ?? r.net_weight ?? (w1 > 0 && w2 > 0 ? Math.abs(w2 - w1) : 0));
+      const isDone = st === 'completed' || st === 'closed' || (w1 > 0 && w2 > 0);
+      const createdIst = toIstDateStr(r.created_at || r.first_weight_time);
+      const completedIst = toIstDateStr(r.second_weight_time || r.updated_at || r.created_at);
+      const plate = normalizePlateKey(r.vehicle_reg_no || r.vehicle_no);
 
-    const [recentAlerts] = await pool.query(`
-      SELECT * FROM mobile_alerts
-      ORDER BY created_at DESC
-      LIMIT 6
-    `);
+      // Prefer completed record or weigh_slips record when both exist
+      if (!existing || (!existing.isDone && isDone) || (existing.isDone === isDone && sourceTable === 'weigh_slips')) {
+        txMap.set(txKey, { isDone, net, createdIst, completedIst, plate, cancelled: st === 'cancelled' });
+      }
+    };
 
-    const [recentSlips] = await pool.query(`
-      SELECT * FROM weigh_slips
-      ORDER BY created_at DESC
-      LIMIT 5
-    `);
+    for (const s of recentSessions) ingestRow(s, 'weighbridge_sessions');
+    for (const s of recentSlips) ingestRow(s, 'weigh_slips');
 
-    const [latestAnpr] = await pool.query(`
-      SELECT e.*, ev.file_url
-      FROM anpr_events e
-      LEFT JOIN anpr_evidence ev ON e.event_id = ev.event_id
-      ORDER BY e.id DESC
-      LIMIT 1
-    `);
+    let completedSlipsToday = 0;
+    let insideYardCount = 0;
+    let totalNetKgToday = 0;
+    const todayTxPlates = new Set();
 
-    const [uniqueVehicleRows] = await pool.query(`
-      SELECT COUNT(DISTINCT plate) AS vehiclesTotalToday FROM (
-        SELECT REPLACE(UPPER(vehicle_reg_no), ' ', '') AS plate FROM mobile_alerts WHERE DATE(created_at) = CURDATE()
-        UNION
-        SELECT REPLACE(UPPER(vehicle_reg_no), ' ', '') AS plate FROM anpr_events WHERE DATE(COALESCE(timestamp, created_at)) = CURDATE()
-        UNION
-        SELECT REPLACE(UPPER(vehicle_no), ' ', '') AS plate FROM weigh_slips WHERE DATE(created_at) = CURDATE()
-      ) t WHERE plate IS NOT NULL AND plate != ''
-    `);
+    for (const item of txMap.values()) {
+      if (item.cancelled) continue;
+      if (item.isDone && (item.completedIst === todayIst || item.createdIst === todayIst)) {
+        completedSlipsToday++;
+        totalNetKgToday += item.net;
+        if (item.plate) todayTxPlates.add(item.plate);
+      } else if (!item.isDone && (item.createdIst === todayIst || item.completedIst === todayIst)) {
+        insideYardCount++;
+        if (item.plate) todayTxPlates.add(item.plate);
+      }
+    }
 
     const statusMap = await loadVehicleWeighmentStatusMap();
-    const stats = slipStats[0] || {};
     const moves = alertStats[0] || {};
     const inCount = Number(moves.vehiclesInToday || 0);
     const outCount = Number(moves.vehiclesOutToday || 0);
-    const pendingCount = Number(stats.pendingSlips || 0);
-    const vehiclesTotalToday = Number(uniqueVehicleRows[0]?.vehiclesTotalToday || 0);
+    const vehiclesTotalToday = Math.max(Number(uniqueVehicleRows[0]?.vehiclesTotalToday || 0), todayTxPlates.size);
 
     res.json({
       admin: req.mobileAdmin,
@@ -276,10 +308,12 @@ router.get('/dashboard', async (req, res) => {
         vehiclesTotalToday,
         vehiclesInToday: inCount,
         vehiclesOutToday: outCount,
-        completedSlipsToday: Number(stats.completedSlips || 0),
-        pendingSlipsToday: pendingCount,
-        totalNetTonnesToday: Number((Number(stats.totalNetKg || 0) / 1000).toFixed(2)),
-        insideYardCount: pendingCount,
+        completedSlipsToday,
+        pendingSlipsToday: insideYardCount,
+        totalNetKgToday,
+        totalNetQtlToday: Number((totalNetKgToday / 100).toFixed(2)),
+        totalNetTonnesToday: Number((totalNetKgToday / 1000).toFixed(2)),
+        insideYardCount,
       },
       latestVehicle: latestAnpr[0]
         ? {
@@ -297,7 +331,7 @@ router.get('/dashboard', async (req, res) => {
         outCount: Number(h.outCount || 0),
       })),
       recentAlerts: recentAlerts.map((r) => formatMobileAlert(r, statusMap)),
-      recentSlips: recentSlips.map(formatMobileSlip),
+      recentSlips: recentSlips.slice(0, 5).map(formatMobileSlip),
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -321,10 +355,23 @@ router.get('/gate-feed', async (req, res) => {
       'cam_gate_1';
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    const [statusMap, ftpResult] = await Promise.all([
-      loadVehicleWeighmentStatusMap(),
-      listRecentFtpCapturesForCamera(pool, activeCamId, { refresh: forceRefresh, limit: 15 }),
-    ]);
+    let statusMap;
+    let ftpResult;
+    if (forceRefresh) {
+      const [sMap, allResults] = await Promise.all([
+        loadVehicleWeighmentStatusMap(),
+        refreshAllFtpCameraLocations(pool, { refresh: true, limit: 15 }),
+      ]);
+      statusMap = sMap;
+      ftpResult = allResults.find((r) => r.cameraId === activeCamId) || { ftpUser: null, captures: [] };
+    } else {
+      const [sMap, camRes] = await Promise.all([
+        loadVehicleWeighmentStatusMap(),
+        listRecentFtpCapturesForCamera(pool, activeCamId, { refresh: false, limit: 15 }),
+      ]);
+      statusMap = sMap;
+      ftpResult = camRes;
+    }
 
     let events = (ftpResult.captures || []).map((ev) => ({
       ...ev,
@@ -392,22 +439,73 @@ router.get('/ftp-image', async (req, res) => {
   }
 });
 
+function normalizeFilterDate(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return '';
+}
+
 // GET /api/mobile/reports
 router.get('/reports', async (req, res) => {
   try {
-    const range = String(req.query.range || 'today').toLowerCase();
+    const range = String(req.query.range || '').toLowerCase();
+    const fromDate = normalizeFilterDate(req.query.fromDate);
+    const toDate = normalizeFilterDate(req.query.toDate);
+    const party = String(req.query.party || '').trim();
+    const commodity = String(req.query.commodity || '').trim();
+    const statusFilter = String(req.query.status || '').trim().toLowerCase();
+    const vehicleRegNo = String(req.query.vehicleRegNo || '').trim().replace(/\s+/g, '');
     const q = String(req.query.q || '').trim();
-    const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 40));
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
 
     const whereClauses = [];
     const params = [];
 
-    if (range === 'today') {
+    if (fromDate || toDate) {
+      if (fromDate) {
+        whereClauses.push('DATE(created_at) >= ?');
+        params.push(fromDate);
+      }
+      if (toDate) {
+        whereClauses.push('DATE(created_at) <= ?');
+        params.push(toDate);
+      }
+    } else if (range === 'today' || !range) {
       whereClauses.push('DATE(created_at) = CURDATE()');
     } else if (range === 'yesterday') {
       whereClauses.push('DATE(created_at) = DATE_SUB(CURDATE(), INTERVAL 1 DAY)');
     } else if (range === '7d') {
       whereClauses.push('created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)');
+    }
+
+    if (party && party.toLowerCase() !== 'all') {
+      whereClauses.push('(TRIM(COALESCE(party_name, \'\')) = ? OR TRIM(COALESCE(cultivator_name, \'\')) = ?)');
+      params.push(party, party);
+    }
+
+    if (commodity && commodity.toLowerCase() !== 'all') {
+      whereClauses.push('(TRIM(COALESCE(material, \'\')) = ? OR TRIM(COALESCE(product, \'\')) = ?)');
+      params.push(commodity, commodity);
+    }
+
+    if (statusFilter && statusFilter !== 'all') {
+      if (statusFilter === 'completed') {
+        whereClauses.push("LOWER(COALESCE(status, '')) IN ('completed', 'closed')");
+      } else if (statusFilter === 'pending') {
+        whereClauses.push("LOWER(COALESCE(status, '')) NOT IN ('completed', 'closed')");
+      } else {
+        whereClauses.push("LOWER(COALESCE(status, '')) = ?");
+        params.push(statusFilter);
+      }
+    }
+
+    if (vehicleRegNo) {
+      const plateLike = `%${vehicleRegNo}%`;
+      whereClauses.push("(REPLACE(UPPER(COALESCE(vehicle_reg_no, '')), ' ', '') LIKE ? OR REPLACE(UPPER(COALESCE(vehicle_no, '')), ' ', '') LIKE ?)");
+      params.push(plateLike.toUpperCase(), plateLike.toUpperCase());
     }
 
     if (q) {
@@ -418,24 +516,46 @@ router.get('/reports', async (req, res) => {
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    const [rows] = await pool.query(
-      `SELECT * FROM weigh_slips ${whereSql} ORDER BY created_at DESC LIMIT ?`,
-      [...params, limit]
-    );
-
-    const [totals] = await pool.query(
-      `SELECT
-        COUNT(*) AS count,
-        COALESCE(SUM(COALESCE(gross_weight, second_weight, 0)), 0) AS totalGrossKg,
-        COALESCE(SUM(COALESCE(tare_weight, first_weight, 0)), 0) AS totalTareKg,
-        COALESCE(SUM(COALESCE(nett_weight, net_weight, 0)), 0) AS totalNetKg
-       FROM weigh_slips ${whereSql}`,
-      params
-    );
+    const [[rows], [totals], [partyRows], [commodityRows]] = await Promise.all([
+      pool.query(`SELECT * FROM weigh_slips ${whereSql} ORDER BY created_at DESC LIMIT ?`, [...params, limit]),
+      pool.query(
+        `SELECT
+          COUNT(*) AS count,
+          COALESCE(SUM(COALESCE(gross_weight, second_weight, 0)), 0) AS totalGrossKg,
+          COALESCE(SUM(COALESCE(tare_weight, first_weight, 0)), 0) AS totalTareKg,
+          COALESCE(SUM(COALESCE(nett_weight, net_weight, 0)), 0) AS totalNetKg
+         FROM weigh_slips ${whereSql}`,
+        params
+      ),
+      pool.query(`
+        SELECT DISTINCT p AS val FROM (
+          SELECT TRIM(party_name) AS p FROM weigh_slips WHERE party_name IS NOT NULL AND TRIM(party_name) != ''
+          UNION
+          SELECT TRIM(cultivator_name) AS p FROM weigh_slips WHERE cultivator_name IS NOT NULL AND TRIM(cultivator_name) != ''
+          UNION
+          SELECT TRIM(party_name) AS p FROM weighbridge_sessions WHERE party_name IS NOT NULL AND TRIM(party_name) != ''
+        ) t ORDER BY val ASC LIMIT 200
+      `),
+      pool.query(`
+        SELECT DISTINCT m AS val FROM (
+          SELECT TRIM(material) AS m FROM weigh_slips WHERE material IS NOT NULL AND TRIM(material) != ''
+          UNION
+          SELECT TRIM(product) AS m FROM weigh_slips WHERE product IS NOT NULL AND TRIM(product) != ''
+          UNION
+          SELECT TRIM(material) AS m FROM weighbridge_sessions WHERE material IS NOT NULL AND TRIM(material) != ''
+        ) t ORDER BY val ASC LIMIT 200
+      `),
+    ]);
 
     const t = totals[0] || {};
     res.json({
-      range,
+      range: range || (fromDate || toDate ? 'custom' : 'today'),
+      fromDate,
+      toDate,
+      filters: {
+        parties: partyRows.map((r) => r.val).filter(Boolean),
+        commodities: commodityRows.map((r) => r.val).filter(Boolean),
+      },
       summary: {
         count: Number(t.count || 0),
         totalGrossKg: Number(t.totalGrossKg || 0),

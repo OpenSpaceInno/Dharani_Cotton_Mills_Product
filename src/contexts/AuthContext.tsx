@@ -2,6 +2,13 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { User, Role, LoginCredentials, hasPermission as checkPermission, canAccessRoute as checkRouteAccess } from '@/types/auth';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
+import {
+  getAuthToken,
+  getStoredUser,
+  getStoredRole,
+  saveAuthSession,
+  clearAuthSession,
+} from '@/lib/authStorage';
 
 interface AuthContextType {
   user: User | null;
@@ -19,40 +26,18 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const TOKEN_KEY = 'rmc_auth_token';
-const USER_KEY = 'rmc_auth_user';
-const ROLE_KEY = 'rmc_auth_role';
-
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(() => {
-    try {
-      const u = localStorage.getItem(USER_KEY);
-      return u ? JSON.parse(u) : null;
-    } catch {
-      return null;
-    }
-  });
-
-  const [role, setRole] = useState<Role | null>(() => {
-    try {
-      const r = localStorage.getItem(ROLE_KEY);
-      return r ? JSON.parse(r) : null;
-    } catch {
-      return null;
-    }
-  });
-
-  const [token, setToken] = useState<string | null>(() => {
-    return localStorage.getItem(TOKEN_KEY) || null;
-  });
-
+  const [user, setUser] = useState<User | null>(() => getStoredUser<User>());
+  const [role, setRole] = useState<Role | null>(() => getStoredRole<Role>());
+  const [token, setToken] = useState<string | null>(() => getAuthToken());
   const [isLoading, setIsLoading] = useState(true);
 
   // Validate session on mount
   useEffect(() => {
     async function initAuth() {
-      const savedToken = localStorage.getItem(TOKEN_KEY);
+      const savedToken = getAuthToken();
       if (!savedToken) {
+        clearAuthSession();
         setUser(null);
         setRole(null);
         setToken(null);
@@ -65,21 +50,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (meRes?.user && meRes?.role) {
           setUser(meRes.user);
           setRole(meRes.role);
-          localStorage.setItem(USER_KEY, JSON.stringify(meRes.user));
-          localStorage.setItem(ROLE_KEY, JSON.stringify(meRes.role));
+          saveAuthSession(savedToken, meRes.user, meRes.role);
         } else {
-          localStorage.removeItem(TOKEN_KEY);
-          localStorage.removeItem(USER_KEY);
-          localStorage.removeItem(ROLE_KEY);
+          clearAuthSession();
           setToken(null);
           setUser(null);
           setRole(null);
         }
       } catch (err) {
         console.warn('Token validation failed, resetting session:', err);
-        localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem(USER_KEY);
-        localStorage.removeItem(ROLE_KEY);
+        clearAuthSession();
         setToken(null);
         setUser(null);
         setRole(null);
@@ -99,9 +79,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setToken(res.token);
         setUser(res.user);
         setRole(res.role);
-        localStorage.setItem(TOKEN_KEY, res.token);
-        localStorage.setItem(USER_KEY, JSON.stringify(res.user));
-        localStorage.setItem(ROLE_KEY, JSON.stringify(res.role));
+        saveAuthSession(res.token, res.user, res.role);
         toast.success(`Welcome back, ${res.user.name}`);
         return { success: true };
       }
@@ -116,23 +94,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await api.logout().catch(() => { });
-    } finally {
-      setToken(null);
-      setUser(null);
-      setRole(null);
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
-      localStorage.removeItem(ROLE_KEY);
-      toast.info('Logged out from plant terminal');
+    // Immediately abort any active camera stream loops & clear client session before network logout
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('rmc_stop_all_streams'));
     }
+    const activeToken = getAuthToken();
+    clearAuthSession();
+    setToken(null);
+    setUser(null);
+    setRole(null);
+
+    try {
+      await Promise.race([
+        fetch(`${api.getBaseUrl()}/auth/logout`, {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+        }).catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 800)),
+      ]);
+    } catch {}
+    toast.info('Logged out from plant terminal');
   }, []);
 
   const reloadSession = useCallback(async () => {
     try {
       const meRes = await api.getMe();
-      if (meRes.user && meRes.role) {
+      const activeToken = getAuthToken();
+      if (meRes.user && meRes.role && activeToken) {
         const safeParse = (v: any): string[] => {
           if (Array.isArray(v)) return v;
           if (typeof v === 'string') {
@@ -150,8 +142,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
         setUser(meRes.user);
         setRole(updatedRole);
-        localStorage.setItem(USER_KEY, JSON.stringify(meRes.user));
-        localStorage.setItem(ROLE_KEY, JSON.stringify(updatedRole));
+        saveAuthSession(activeToken, meRes.user, updatedRole);
       }
     } catch (err) {
       console.warn('Failed to refresh session:', err);
@@ -164,9 +155,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       reloadSession();
     };
     const handleAuthExpired = () => {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
-      localStorage.removeItem(ROLE_KEY);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('rmc_stop_all_streams'));
+      }
+      clearAuthSession();
       setToken(null);
       setUser(null);
       setRole(null);

@@ -1,117 +1,46 @@
-// API client for MySQL backend (supports web reverse-proxy /api and native Capacitor APK custom server origin)
+// API client for MySQL backend (supports web reverse-proxy /api and strict Server URL for Capacitor APK)
+import { getAuthToken, clearAuthSession } from './authStorage';
+
 export const MOBILE_SERVER_URL_KEY = 'rmc_mobile_server_url';
 
-export const getCustomServerOrigin = (): string => {
-  if (typeof window === 'undefined') return '';
-  return (localStorage.getItem(MOBILE_SERVER_URL_KEY) || '').trim().replace(/\/+$/, '');
-};
-
-export const setCustomServerOrigin = (origin: string) => {
-  if (typeof window === 'undefined') return;
-  const cleaned = origin.trim().replace(/\/+$/, '').replace(/\/api$/i, '');
-  if (cleaned) {
-    localStorage.setItem(MOBILE_SERVER_URL_KEY, cleaned);
-  } else {
-    localStorage.removeItem(MOBILE_SERVER_URL_KEY);
-  }
-};
-
 const DEFAULT_CLOUD_ORIGIN = (
-  import.meta.env.VITE_CLOUD_API_URL || 'https://s2s26mxiceiwaixpqp6mz9pk.213.210.37.249.sslip.io'
+  import.meta.env.VITE_REMOTE_URL ||
+  import.meta.env.VITE_CLOUD_API_URL ||
+  'https://s2s26mxiceiwaixpqp6mz9pk.213.210.37.249.sslip.io'
 )
   .trim()
   .replace(/\/+$/, '')
   .replace(/\/api$/i, '');
-const FALLBACK_CLOUD_ORIGINS = [
-  'https://cqvx5creel6qszofre5h3ofv.213.210.37.249.sslip.io',
-  'http://213.210.37.249:3001',
-];
-const DEFAULT_LAN_ORIGIN = (import.meta.env.VITE_LAN_API_URL || 'http://192.168.0.18:3001')
-  .trim()
-  .replace(/\/+$/, '')
-  .replace(/\/api$/i, '');
 const NATIVE_RESOLVED_ORIGIN_KEY = 'rmc_mobile_resolved_origin_session';
+
+export const getCustomServerOrigin = (): string => DEFAULT_CLOUD_ORIGIN;
+
+export const setCustomServerOrigin = (_origin: string) => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(MOBILE_SERVER_URL_KEY);
+    sessionStorage.removeItem(NATIVE_RESOLVED_ORIGIN_KEY);
+  } catch {}
+};
 
 const isNativeCapacitor = () =>
   typeof window !== 'undefined' &&
   (window.location?.protocol === 'capacitor:' ||
     Boolean((window as any).Capacitor?.isNativePlatform?.()));
 
-let nativeOriginPromise: Promise<string> | null = null;
-
-async function probeMobileApiOrigin(origin: string, timeoutMs: number): Promise<boolean> {
-  if (!origin) return false;
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-  try {
-    const res = await fetch(`${origin}/api/mobile/dashboard`, {
-      method: 'GET',
-      signal: ctrl?.signal,
-    });
-    // Updated mobile backend returns 401/200; legacy un-updated backend returns 404.
-    return res.status !== 404;
-  } catch {
-    return false;
-  } finally {
-    if (timer) clearTimeout(timer);
+export async function resolveNativeServerOrigin(_force = false): Promise<string> {
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(MOBILE_SERVER_URL_KEY);
+      sessionStorage.removeItem(NATIVE_RESOLVED_ORIGIN_KEY);
+    } catch {}
   }
-}
-
-export async function resolveNativeServerOrigin(force = false): Promise<string> {
-  if (!isNativeCapacitor()) {
-    return getCustomServerOrigin() || DEFAULT_CLOUD_ORIGIN;
-  }
-  const customOrigin = getCustomServerOrigin();
-  if (customOrigin && customOrigin !== DEFAULT_CLOUD_ORIGIN) {
-    return customOrigin;
-  }
-  if (!force && typeof sessionStorage !== 'undefined') {
-    const cached = sessionStorage.getItem(NATIVE_RESOLVED_ORIGIN_KEY);
-    if (cached) return cached;
-  }
-  if (!force && nativeOriginPromise) return nativeOriginPromise;
-
-  nativeOriginPromise = (async () => {
-    let chosen = DEFAULT_CLOUD_ORIGIN;
-    if (await probeMobileApiOrigin(DEFAULT_CLOUD_ORIGIN, 2500)) {
-      chosen = DEFAULT_CLOUD_ORIGIN;
-    } else {
-      let matched = false;
-      for (const fallback of FALLBACK_CLOUD_ORIGINS) {
-        if (await probeMobileApiOrigin(fallback, 2000)) {
-          chosen = fallback;
-          matched = true;
-          break;
-        }
-      }
-      if (!matched && DEFAULT_LAN_ORIGIN && (await probeMobileApiOrigin(DEFAULT_LAN_ORIGIN, 2000))) {
-        chosen = DEFAULT_LAN_ORIGIN;
-      }
-    }
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(NATIVE_RESOLVED_ORIGIN_KEY, chosen);
-    }
-    return chosen;
-  })();
-
-  try {
-    return await nativeOriginPromise;
-  } finally {
-    nativeOriginPromise = null;
-  }
+  return DEFAULT_CLOUD_ORIGIN;
 }
 
 const getApiBaseUrl = () => {
-  const customOrigin = getCustomServerOrigin();
-  if (customOrigin && customOrigin !== DEFAULT_CLOUD_ORIGIN) {
-    return `${customOrigin}/api`;
-  }
   if (isNativeCapacitor()) {
-    const resolved =
-      typeof sessionStorage !== 'undefined'
-        ? sessionStorage.getItem(NATIVE_RESOLVED_ORIGIN_KEY)
-        : null;
-    return `${resolved || DEFAULT_CLOUD_ORIGIN}/api`;
+    return `${DEFAULT_CLOUD_ORIGIN}/api`;
   }
   if (import.meta.env.VITE_API_URL) {
     return import.meta.env.VITE_API_URL;
@@ -143,28 +72,43 @@ class ApiClient {
       await resolveNativeServerOrigin(endpoint === '/auth/login');
     }
     const url = `${getApiBaseUrl()}${endpoint}`;
-    const token = typeof window !== 'undefined' ? localStorage.getItem('rmc_auth_token') : null;
-    const response = await fetch(url, {
-      ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-        ...options?.headers,
-      },
-    });
-
-    if (!response.ok) {
-      if (response.status === 401 && endpoint !== '/auth/login' && typeof window !== 'undefined') {
-        localStorage.removeItem('rmc_auth_token');
-        localStorage.removeItem('rmc_auth_user');
-        localStorage.removeItem('rmc_auth_role');
-        window.dispatchEvent(new Event('rmc_auth_expired'));
-      }
-      const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(error.error || `HTTP ${response.status}`);
+    const token = getAuthToken();
+    const timeoutController = new AbortController();
+    const externalSignal = options?.signal;
+    const onExternalAbort = () => timeoutController.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) timeoutController.abort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
+    const timeoutId = setTimeout(() => timeoutController.abort(), 12000);
 
-    return response.json();
+    try {
+      const response = await fetch(url, {
+        ...options,
+        signal: timeoutController.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+          ...options?.headers,
+        },
+      });
+
+      if (!response.ok) {
+        if (response.status === 401 && endpoint !== '/auth/login' && typeof window !== 'undefined') {
+          clearAuthSession();
+          window.dispatchEvent(new Event('rmc_auth_expired'));
+        }
+        const error = await response.json().catch(() => ({ error: 'Request failed' }));
+        throw new Error(error.error || `HTTP ${response.status}`);
+      }
+
+      return response.json();
+    } finally {
+      clearTimeout(timeoutId);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    }
   }
 
 
@@ -464,6 +408,17 @@ class ApiClient {
     }
 
     return response.json();
+  }
+
+  async captureCameraAnpr(cameraId: string) {
+    return this.request<{
+      success: boolean;
+      cameraId?: string;
+      imageUrl?: string;
+      detection?: { success: boolean; plates?: Array<{ plate: string; confidence: number }> };
+    }>(`/anpr/capture/${encodeURIComponent(cameraId)}`, {
+      method: 'POST',
+    });
   }
 
   async getANPRConfig(cameraId: string) {
@@ -851,6 +806,7 @@ class ApiClient {
       products: string[];
       statuses: string[];
       users: string[];
+      qualities?: string[];
     }>('/reports/filter-options');
   }
 
@@ -865,10 +821,12 @@ class ApiClient {
   }
 
   // Gate Monitor <-> Weighbridge Vehicle Synchronization
-  async getLatestGateVehicle() {
+  async getLatestGateVehicle(scope?: 'gate' | 'platform') {
+    const qs = scope ? `?scope=${encodeURIComponent(scope)}` : '';
     return this.request<{
       success: boolean;
       vehicleOnPlatform?: boolean;
+      serialConnected?: boolean;
       weight?: number;
       vehicleRegNo?: string;
       confidence?: number;
@@ -885,7 +843,7 @@ class ApiClient {
         product?: string;
       };
       message?: string;
-    }>('/gate/latest-vehicle');
+    }>(`/gate/latest-vehicle${qs}`);
   }
 
   async postLatestGateVehicle(data: { vehicleRegNo: string; confidence?: number; source?: string; cameraId?: string; imageUrl?: string }) {
@@ -994,11 +952,42 @@ class ApiClient {
     }>(`/mobile/gate-feed${qs ? `?${qs}` : ''}`);
   }
 
-  async getMobileReports(range: 'today' | 'yesterday' | '7d' | 'all' = 'today', q = '') {
-    const params = new URLSearchParams({ range });
-    if (q.trim()) params.set('q', q.trim());
+  async getMobileReports(
+    rangeOrFilters:
+      | 'today'
+      | 'yesterday'
+      | '7d'
+      | 'all'
+      | {
+          range?: 'today' | 'yesterday' | '7d' | 'all' | 'custom';
+          fromDate?: string;
+          toDate?: string;
+          party?: string;
+          commodity?: string;
+          status?: string;
+          vehicleRegNo?: string;
+          q?: string;
+          limit?: number;
+        } = 'today',
+    q = ''
+  ) {
+    const opts = typeof rangeOrFilters === 'string' ? { range: rangeOrFilters, q } : rangeOrFilters;
+    const params = new URLSearchParams();
+    if (opts.range) params.set('range', opts.range);
+    if (opts.fromDate) params.set('fromDate', opts.fromDate);
+    if (opts.toDate) params.set('toDate', opts.toDate);
+    if (opts.party) params.set('party', opts.party);
+    if (opts.commodity) params.set('commodity', opts.commodity);
+    if (opts.status) params.set('status', opts.status);
+    if (opts.vehicleRegNo?.trim()) params.set('vehicleRegNo', opts.vehicleRegNo.trim());
+    if (opts.q?.trim()) params.set('q', opts.q.trim());
+    if (opts.limit) params.set('limit', String(opts.limit));
     return this.request<{
       range: string;
+      filters?: {
+        parties: string[];
+        commodities: string[];
+      };
       summary: {
         count: number;
         totalGrossKg: number;

@@ -172,6 +172,39 @@ export function maskSecret(value) {
 }
 
 /**
+ * Safely mask the password inside an RTSP URL even when the password contains '@'
+ * (e.g. rtsp://admin:Password@123@192.168.10.202:554/... -> rtsp://admin:••••••••@192.168.10.202:554/...).
+ */
+export function maskRtspUrl(rawUrl) {
+  const str = String(rawUrl || '').trim();
+  if (!str || !/^rtsp:\/\//i.test(str)) return str;
+  const lastAt = str.lastIndexOf('@');
+  if (lastAt === -1) return str;
+  const authPart = str.slice(7, lastAt);
+  const hostAndPath = str.slice(lastAt + 1);
+  const colonIdx = authPart.indexOf(':');
+  if (colonIdx === -1) return str;
+  const user = authPart.slice(0, colonIdx);
+  return `rtsp://${user}:••••••••@${hostAndPath}`;
+}
+
+export function extractRtspHostIp(rawUrl) {
+  const str = String(rawUrl || '').trim();
+  const lastAt = str.lastIndexOf('@');
+  if (lastAt !== -1) {
+    const afterAt = str.slice(lastAt + 1);
+    const match = afterAt.match(/^([^:/?]+)(?::\d+)?/);
+    if (match?.[1]) return match[1];
+  }
+  const bareMatch = str.match(/^rtsp:\/\/([^:/?]+)(?::\d+)?/i);
+  return bareMatch?.[1] || '';
+}
+
+export function makeAuditId(prefix = 'aud') {
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+
+/**
  * Create an HMAC-SHA256 signed session token.
  */
 export function signSessionToken(payload) {

@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { WeightReading, WeighbridgeSession, WeighSlip, Evidence, PrintOptions } from '@/types/weighbridge';
 import { api } from '@/lib/api';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { isSuperAdminRole } from '@/types/auth';
 import { formatToDDMMYYYY, formatToHHMMSS, getCurrentDateTimeStamp } from '@/utils/dateTimeFormatters';
 import { toast } from '@/hooks/use-toast';
 
@@ -929,6 +931,17 @@ export const useWeighbridge = () => {
   };
 
   // Check whether current form displays a completed record (both weights captured & saved -> locked read-only)
+  const { user, role, hasPermission } = useAuth();
+  const isAdminEditor = useMemo(
+    () => isSuperAdminRole(user, role) || hasPermission('override:approve') || hasPermission('weighbridge:edit_completed'),
+    [user, role, hasPermission]
+  );
+
+  const matchingSessionRecord = useMemo(
+    () => sessions.find((s) => Number(s.transactionNo) === Number(formData.transactionNo)) || null,
+    [sessions, formData.transactionNo]
+  );
+
   const isCompletedRecord = useMemo(() => {
     if (loadedPendingTxNo !== null && loadedPendingTxNo === formData.transactionNo) {
       return false;
@@ -940,27 +953,46 @@ export const useWeighbridge = () => {
       Number(formData.firstWeight) > 0 &&
       formData.secondWeight !== null &&
       Number(formData.secondWeight) > 0;
-    if (hasBothWeights) {
-      return sessions.some(
-        (s) =>
-          Number(s.transactionNo) === Number(formData.transactionNo) &&
-          s.firstWeight !== null &&
-          Number(s.firstWeight) > 0 &&
-          s.secondWeight !== null &&
-          Number(s.secondWeight) > 0
+    if (hasBothWeights && matchingSessionRecord) {
+      return (
+        matchingSessionRecord.firstWeight !== null &&
+        Number(matchingSessionRecord.firstWeight) > 0 &&
+        matchingSessionRecord.secondWeight !== null &&
+        Number(matchingSessionRecord.secondWeight) > 0
       );
     }
     return false;
-  }, [formData.status, formData.transactionNo, formData.firstWeight, formData.secondWeight, loadedPendingTxNo, sessions]);
+  }, [formData.status, formData.transactionNo, formData.firstWeight, formData.secondWeight, loadedPendingTxNo, matchingSessionRecord]);
+
+  const isHistoricalRecord = useMemo(() => {
+    if (!matchingSessionRecord) return false;
+    const rawDate = (matchingSessionRecord as any).createdAt || matchingSessionRecord.timestamp || matchingSessionRecord.firstWeightTime || formData.firstWeightDate;
+    if (!rawDate) return false;
+    const recFormatted = formatToDDMMYYYY(rawDate);
+    const todayFormatted = getCurrentDateTimeStamp().dateStr;
+    if (!recFormatted || !todayFormatted) return false;
+    const toKey = (ddmmyyyy: string) => {
+      const parts = ddmmyyyy.split(/[-/]/);
+      return parts.length === 3 ? `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}` : '';
+    };
+    const recKey = toKey(recFormatted);
+    const todayKey = toKey(todayFormatted);
+    return Boolean(recKey && todayKey && recKey < todayKey);
+  }, [matchingSessionRecord, formData.firstWeightDate]);
+
+  const isLockedRecord = isCompletedRecord || isHistoricalRecord;
 
   // F3: Get Weight (Primary Action - Latches current scale weight)
-  const handleGetWeight = useCallback(async () => {
-    if (isCompletedRecord) {
-      toast({
-        title: 'Record Locked',
-        description: 'Both weighments are already completed for this transaction. Editing is disabled.',
-        variant: 'destructive',
-      });
+  const handleGetWeight = useCallback(async (options?: { allowAdminOverride?: boolean }) => {
+    const canEditLocked = isAdminEditor && Boolean(options?.allowAdminOverride);
+    if (isLockedRecord && !canEditLocked) {
+      if (isAdminEditor) {
+        toast({
+          title: 'Record Locked',
+          description: 'Enable Admin Edit Mode to modify completed or historical transactions.',
+          variant: 'destructive',
+        });
+      }
       return null;
     }
     const weightToLatch = currentWeight.weight;
@@ -1090,20 +1122,23 @@ export const useWeighbridge = () => {
       printOptions,
       evidence: evidenceList,
       status: isCompleted ? 'completed' : (formData.status || (isOutward ? 'Outward' : 'Inward')),
-      operatorId: 'OP001',
-      operatorName: 'Weighbridge Operator',
-      adminName: 'System Admin',
+      operatorId: user?.id || 'OP001',
+      operatorName: user?.name || 'Weighbridge Operator',
+      adminName: isAdminEditor ? (user?.name || 'System Admin') : 'System Admin',
     };
-  }, [formData, calculations, evidenceList, company]);
+  }, [formData, calculations, evidenceList, company, user, isAdminEditor]);
 
   // F2: Save / F4: Save & Print
-  const handleSave = useCallback(async (options?: { fromSaveAndPrint?: boolean }) => {
-    if (isCompletedRecord) {
-      toast({
-        title: 'Record Locked',
-        description: 'This transaction has completed both weighments and cannot be modified.',
-        variant: 'destructive',
-      });
+  const handleSave = useCallback(async (options?: { fromSaveAndPrint?: boolean; allowAdminOverride?: boolean }) => {
+    const canEditLocked = isAdminEditor && Boolean(options?.allowAdminOverride);
+    if (isLockedRecord && !canEditLocked) {
+      if (isAdminEditor) {
+        toast({
+          title: 'Record Locked',
+          description: 'Enable Admin Edit Mode to modify completed or historical records.',
+          variant: 'destructive',
+        });
+      }
       return null;
     }
     const rawVeh = (formData.vehicleRegNo || '').trim().toUpperCase();
@@ -1407,8 +1442,8 @@ export const useWeighbridge = () => {
   }, []);
 
   // F4: Save & Print (Saves record, shows centered "Record Saved Successfully" popup with OK -> auto prints slip)
-  const handleSaveAndPrint = useCallback(async () => {
-    return await handleSave({ fromSaveAndPrint: true });
+  const handleSaveAndPrint = useCallback(async (options?: { allowAdminOverride?: boolean }) => {
+    return await handleSave({ fromSaveAndPrint: true, allowAdminOverride: options?.allowAdminOverride });
   }, [handleSave]);
 
   // F5: Print (Open slip modal for current transaction)
@@ -1656,6 +1691,8 @@ export const useWeighbridge = () => {
     sessions,
     pendingVehicles,
     isCompletedRecord,
+    isHistoricalRecord,
+    isLockedRecord,
     activeSlip,
     autoPrintSlip,
     setAutoPrintSlip,

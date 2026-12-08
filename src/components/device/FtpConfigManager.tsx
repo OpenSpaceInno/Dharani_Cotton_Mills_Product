@@ -188,6 +188,7 @@ export const FtpConfigManager: React.FC = () => {
     try {
       setIsTestingInDialog(true);
       const res = await api.testFtpProfile({
+        id: editingConfig?.id,
         host: formData.host,
         port: formData.port,
         username: formData.username,
