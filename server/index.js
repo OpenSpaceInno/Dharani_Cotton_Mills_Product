@@ -2876,13 +2876,32 @@ async function syncSessionToWeighSlip(txNo, b, sessionId, sessionStatus) {
 }
 
 function isAdminWeighmentEditor(caller) {
+  if (!caller) return false;
+  const roleId = String(caller.role?.id || caller.user?.role_id || '').toLowerCase();
   return Boolean(
-    caller && (
-      caller.isSuperAdmin ||
-      caller.permissions.includes('override:approve') ||
-      caller.permissions.includes('weighbridge:edit_completed')
-    )
+    caller.isSuperAdmin ||
+    roleId === 'admin' ||
+    caller.permissions.includes('all:manage') ||
+    caller.permissions.includes('weighbridge:edit_completed')
   );
+}
+
+function toSafeNumber(val, fallback = 0) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+const tableColumnCache = new Map();
+async function getTableColumnSet(tableName) {
+  const cached = tableColumnCache.get(tableName);
+  if (cached && Date.now() - cached.ts < 60000) {
+    return cached.cols;
+  }
+  const [rows] = await pool.query(`SHOW COLUMNS FROM \`${tableName}\``);
+  const cols = new Set(rows.map((r) => String(r.Field || '').toLowerCase()));
+  tableColumnCache.set(tableName, { cols, ts: Date.now() });
+  return cols;
 }
 
 function toLocalDateKey(val) {
@@ -2898,6 +2917,11 @@ function isLockedHistoricalOrCompletedSession(row) {
   const hasFirst = row.first_weight !== null && Number(row.first_weight) > 0;
   const hasSecond = row.second_weight !== null && Number(row.second_weight) > 0;
   if (st === 'completed' || (hasFirst && hasSecond)) return true;
+
+  // Open pending 1st-weight vehicles awaiting 2nd weight remain completable across midnight
+  if (!hasSecond && st !== 'completed') {
+    return false;
+  }
 
   const rowDateKey = toLocalDateKey(row.created_at || row.timestamp || row.first_weight_time);
   const todayKey = toLocalDateKey(new Date());
@@ -2940,17 +2964,31 @@ app.post('/api/weighbridge/sessions', async (req, res) => {
       }
     }
 
-    // Check if session already exists by transaction_no or session_id
+    // Check if session already exists by session_id first, then transaction_no
     let existingSessionRow = null;
-    if (txNo) {
-      const [rows] = await pool.query('SELECT * FROM weighbridge_sessions WHERE transaction_no = ? LIMIT 1', [txNo]);
-      if (rows.length > 0) existingSessionRow = rows[0];
-    }
-    if (!existingSessionRow && (b.sessionId || b.session_id)) {
+    if (b.sessionId || b.session_id) {
       const sid = b.sessionId || b.session_id;
       const [rows] = await pool.query('SELECT * FROM weighbridge_sessions WHERE session_id = ? LIMIT 1', [sid]);
       if (rows.length > 0) existingSessionRow = rows[0];
     }
+    if (!existingSessionRow && txNo) {
+      const [rows] = await pool.query('SELECT * FROM weighbridge_sessions WHERE transaction_no = ? LIMIT 1', [txNo]);
+      if (rows.length > 0) existingSessionRow = rows[0];
+    }
+
+    // If caller is saving a fresh entry whose local transactionNo collided with an already-saved record
+    // (e.g. multi-PC / cloud pull sync / stale initialForm), allocate next free transaction_no cleanly
+    if (existingSessionRow && b.isNewEntry && !b.allowAdminOverride) {
+      const [maxRes] = await pool.query(`
+        SELECT GREATEST(
+          COALESCE((SELECT MAX(transaction_no) FROM weighbridge_sessions WHERE first_weight IS NOT NULL OR second_weight IS NOT NULL OR tare_weight IS NOT NULL OR gross_weight IS NOT NULL), 0),
+          COALESCE((SELECT MAX(transaction_no) FROM weigh_slips WHERE first_weight IS NOT NULL OR second_weight IS NOT NULL OR tare_weight IS NOT NULL OR gross_weight IS NOT NULL), 0)
+        ) + 1 AS nextTx
+      `);
+      txNo = maxRes[0].nextTx || (Number(txNo) + 1);
+      existingSessionRow = null;
+    }
+
     const existingSessionId = existingSessionRow?.session_id || null;
 
     if (existingSessionRow && isLockedHistoricalOrCompletedSession(existingSessionRow) && !isAdminWeighmentEditor(caller)) {
@@ -2980,88 +3018,55 @@ app.post('/api/weighbridge/sessions', async (req, res) => {
       ? 'completed'
       : (b.status || (isOutward ? 'Outward' : 'Inward'));
 
+    const sessionCols = await getTableColumnSet('weighbridge_sessions');
+
     if (existingSessionId) {
-      // Update existing session
-      await pool.query(
-        `UPDATE weighbridge_sessions SET
-          vehicle_reg_no = COALESCE(?, vehicle_reg_no),
-          party_name = COALESCE(?, party_name),
-          firm_name = COALESCE(?, firm_name),
-          first_weight = COALESCE(?, first_weight),
-          first_weight_time = COALESCE(?, first_weight_time),
-          second_weight = ?,
-          second_weight_time = ?,
-          tare_weight = COALESCE(?, tare_weight),
-          gross_weight = COALESCE(?, gross_weight),
-          net_weight = ?,
-          material = COALESCE(?, material),
-          rate = COALESCE(?, rate),
-          moisture = COALESCE(?, moisture),
-          deduction = COALESCE(?, deduction),
-          charges = COALESCE(?, charges),
-          vehicle_type = COALESCE(?, vehicle_type),
-          quality = COALESCE(?, quality),
-          bags_bales = COALESCE(?, bags_bales),
-          agent = COALESCE(?, agent),
-          village = COALESCE(?, village),
-          chess_no = COALESCE(?, chess_no),
-          chess_amount = COALESCE(?, chess_amount),
-          chess_name = COALESCE(?, chess_name),
-          location_name = COALESCE(?, location_name),
-          cultivator_name = COALESCE(?, cultivator_name),
-          load_slip_no = COALESCE(?, load_slip_no),
-          mobile_no = COALESCE(?, mobile_no),
-          final_rate = COALESCE(?, final_rate),
-          total_amount = COALESCE(?, total_amount),
-          print_options = COALESCE(?, print_options),
-          driver_name = COALESCE(?, driver_name),
-          destination = COALESCE(?, destination),
-          evidence = COALESCE(?, evidence),
-          status = ?,
-          operator_id = COALESCE(?, operator_id),
-          operator_name = COALESCE(?, operator_name),
-          updated_at = NOW()
-        WHERE session_id = ?`,
-        [
-          b.vehicleRegNo || b.vehicle_reg_no || null,
-          b.partyName || b.party_name || null,
-          b.firmName || b.firm_name || null,
-          firstWeight,
-          toValidDateOrNull(b.firstWeightTime) || (firstWeight !== null ? new Date() : null),
-          secondWeight,
-          toValidDateOrNull(b.secondWeightTime) || (secondWeight !== null ? new Date() : null),
-          tareWeight,
-          grossWeight,
-          netWeight,
-          b.material || b.product || null,
-          b.rate !== undefined ? b.rate : null,
-          b.moisture !== undefined ? b.moisture : null,
-          b.deduction !== undefined ? b.deduction : null,
-          b.charges !== undefined ? b.charges : null,
-          b.vehicleType || b.vehicle_type || null,
-          b.quality !== undefined ? b.quality : null,
-          b.bagsBales || b.bags_bales || null,
-          b.agent || null,
-          b.village || null,
-          b.chessNo || b.chess_no || null,
-          b.chessAmount !== undefined ? b.chessAmount : null,
-          b.chessName || b.chess_name || null,
-          b.locationName || b.location_name || null,
-          b.cultivatorName || b.cultivator_name || null,
-          b.loadSlipNo || b.load_slip_no || null,
-          b.mobileNo || b.mobile_no || null,
-          b.finalRate !== undefined ? b.finalRate : null,
-          b.totalAmount !== undefined ? b.totalAmount : null,
-          b.printOptions ? JSON.stringify(b.printOptions) : null,
-          b.driverName || b.driver_name || null,
-          b.destination || null,
-          b.evidence ? JSON.stringify(b.evidence) : null,
-          sessionStatus,
-          b.operatorId || null,
-          b.operatorName || null,
-          existingSessionId
-        ]
-      );
+      // Update only columns that exist in this database's weighbridge_sessions schema
+      const updateCandidates = [
+        ['vehicle_reg_no', 'COALESCE(?, vehicle_reg_no)', b.vehicleRegNo || b.vehicle_reg_no || null],
+        ['party_name', 'COALESCE(?, party_name)', b.partyName || b.party_name || null],
+        ['firm_name', 'COALESCE(?, firm_name)', b.firmName || b.firm_name || null],
+        ['first_weight', 'COALESCE(?, first_weight)', firstWeight !== null ? toSafeNumber(firstWeight, null) : null],
+        ['first_weight_time', 'COALESCE(?, first_weight_time)', toValidDateOrNull(b.firstWeightTime) || (firstWeight !== null ? new Date() : null)],
+        ['second_weight', '?', secondWeight !== null ? toSafeNumber(secondWeight, null) : null],
+        ['second_weight_time', '?', toValidDateOrNull(b.secondWeightTime) || (secondWeight !== null ? new Date() : null)],
+        ['tare_weight', 'COALESCE(?, tare_weight)', tareWeight !== null ? toSafeNumber(tareWeight, null) : null],
+        ['gross_weight', 'COALESCE(?, gross_weight)', grossWeight !== null ? toSafeNumber(grossWeight, null) : null],
+        ['net_weight', '?', netWeight !== null ? toSafeNumber(netWeight, null) : null],
+        ['material', 'COALESCE(?, material)', b.material || b.product || null],
+        ['rate', 'COALESCE(?, rate)', b.rate !== undefined && b.rate !== '' ? toSafeNumber(b.rate, null) : null],
+        ['moisture', 'COALESCE(?, moisture)', b.moisture !== undefined && b.moisture !== '' ? toSafeNumber(b.moisture, null) : null],
+        ['deduction', 'COALESCE(?, deduction)', b.deduction !== undefined && b.deduction !== '' ? toSafeNumber(b.deduction, null) : null],
+        ['charges', 'COALESCE(?, charges)', b.charges !== undefined && b.charges !== '' ? toSafeNumber(b.charges, null) : null],
+        ['vehicle_type', 'COALESCE(?, vehicle_type)', b.vehicleType || b.vehicle_type || null],
+        ['quality', 'COALESCE(?, quality)', b.quality !== undefined ? b.quality : null],
+        ['bags_bales', 'COALESCE(?, bags_bales)', b.bagsBales || b.bags_bales || null],
+        ['agent', 'COALESCE(?, agent)', b.agent || null],
+        ['village', 'COALESCE(?, village)', b.village || null],
+        ['chess_no', 'COALESCE(?, chess_no)', b.chessNo || b.chess_no || null],
+        ['chess_amount', 'COALESCE(?, chess_amount)', b.chessAmount !== undefined && b.chessAmount !== '' ? toSafeNumber(b.chessAmount, null) : null],
+        ['chess_name', 'COALESCE(?, chess_name)', b.chessName || b.chess_name || null],
+        ['location_name', 'COALESCE(?, location_name)', b.locationName || b.location_name || null],
+        ['cultivator_name', 'COALESCE(?, cultivator_name)', b.cultivatorName || b.cultivator_name || null],
+        ['load_slip_no', 'COALESCE(?, load_slip_no)', b.loadSlipNo || b.load_slip_no || null],
+        ['mobile_no', 'COALESCE(?, mobile_no)', b.mobileNo || b.mobile_no || null],
+        ['final_rate', 'COALESCE(?, final_rate)', b.finalRate !== undefined && b.finalRate !== '' ? toSafeNumber(b.finalRate, null) : null],
+        ['total_amount', 'COALESCE(?, total_amount)', b.totalAmount !== undefined && b.totalAmount !== '' ? toSafeNumber(b.totalAmount, null) : null],
+        ['print_options', 'COALESCE(?, print_options)', b.printOptions ? JSON.stringify(b.printOptions) : null],
+        ['driver_name', 'COALESCE(?, driver_name)', b.driverName || b.driver_name || null],
+        ['destination', 'COALESCE(?, destination)', b.destination || null],
+        ['evidence', 'COALESCE(?, evidence)', b.evidence ? JSON.stringify(b.evidence) : null],
+        ['status', '?', sessionStatus],
+        ['operator_id', 'COALESCE(?, operator_id)', b.operatorId || null],
+        ['operator_name', 'COALESCE(?, operator_name)', b.operatorName || null],
+      ].filter(([col]) => sessionCols.has(col));
+
+      const setSql = [
+        ...updateCandidates.map(([col, expr]) => `${col} = ${expr}`),
+        ...(sessionCols.has('updated_at') ? ['updated_at = NOW()'] : []),
+      ].join(', ');
+      const updateParams = [...updateCandidates.map(([, , val]) => val), existingSessionId];
+      await pool.query(`UPDATE weighbridge_sessions SET ${setSql} WHERE session_id = ?`, updateParams);
 
       await syncSessionToWeighSlip(txNo, b, existingSessionId, sessionStatus);
       if (isLockedHistoricalOrCompletedSession(existingSessionRow) && caller) {
@@ -3092,66 +3097,64 @@ app.post('/api/weighbridge/sessions', async (req, res) => {
       return res.status(200).json({ success: true, sessionId: existingSessionId, transactionNo: txNo, message: 'Weighbridge session updated' });
     }
 
-    // Insert new session
-    const sessionId = b.sessionId || b.session_id || `WB-SESS-${Date.now()}`;
+    // Insert new session using only columns present on this DB schema
+    const rawSessionId = String(b.sessionId || b.session_id || `WB-SESS-${Date.now()}`);
+    const sessionId = (existingSessionRow === null && b.isNewEntry && txNo !== b.transactionNo)
+      ? `WB-TX-${txNo}-${Date.now()}`.slice(0, 50)
+      : rawSessionId.slice(0, 50);
+
+    const nowDate = new Date();
+    const insertCandidates = [
+      ['session_id', sessionId],
+      ['transaction_no', txNo],
+      ['vehicle_reg_no', b.vehicleRegNo || b.vehicle_reg_no || ''],
+      ['party_name', b.partyName || b.party_name || ''],
+      ['firm_name', b.firmName || b.firm_name || ''],
+      ['timestamp', nowDate],
+      ['first_weight', firstWeight !== null ? toSafeNumber(firstWeight, null) : null],
+      ['first_weight_time', toValidDateOrNull(b.firstWeightTime) || (firstWeight !== null ? nowDate : null)],
+      ['second_weight', secondWeight !== null ? toSafeNumber(secondWeight, null) : null],
+      ['second_weight_time', toValidDateOrNull(b.secondWeightTime) || (secondWeight !== null ? nowDate : null)],
+      ['tare_weight', tareWeight !== null ? toSafeNumber(tareWeight, null) : null],
+      ['gross_weight', grossWeight !== null ? toSafeNumber(grossWeight, null) : null],
+      ['net_weight', netWeight !== null ? toSafeNumber(netWeight, null) : null],
+      ['material', b.material || b.product || ''],
+      ['product', b.product || b.material || ''],
+      ['rate', toSafeNumber(b.rate, 0)],
+      ['moisture', toSafeNumber(b.moisture, 0)],
+      ['deduction', toSafeNumber(b.deduction, 0)],
+      ['charges', toSafeNumber(b.charges, 0)],
+      ['vehicle_type', b.vehicleType || b.vehicle_type || ''],
+      ['quality', b.quality || ''],
+      ['bags_bales', b.bagsBales || b.bags_bales || ''],
+      ['agent', b.agent || ''],
+      ['village', b.village || ''],
+      ['chess_no', b.chessNo || b.chess_no || ''],
+      ['chess_amount', toSafeNumber(b.chessAmount, 0)],
+      ['chess_name', b.chessName || b.chess_name || ''],
+      ['location_name', b.locationName || b.location_name || ''],
+      ['cultivator_name', b.cultivatorName || b.cultivator_name || ''],
+      ['load_slip_no', b.loadSlipNo || b.load_slip_no || ''],
+      ['mobile_no', b.mobileNo || b.mobile_no || ''],
+      ['final_rate', toSafeNumber(b.finalRate, 0)],
+      ['total_amount', toSafeNumber(b.totalAmount, 0)],
+      ['print_options', JSON.stringify(b.printOptions || { printDuplicate: false, printQrCode: true, printImages: true })],
+      ['driver_name', b.driverName || b.driver_name || ''],
+      ['destination', b.destination || ''],
+      ['evidence', JSON.stringify(b.evidence || [])],
+      ['status', sessionStatus],
+      ['operator_id', b.operatorId || 'OP001'],
+      ['operator_name', b.operatorName || 'System Operator'],
+      ['created_at', nowDate],
+      ['updated_at', nowDate],
+    ].filter(([col]) => sessionCols.has(col));
+
+    const insertColsSql = insertCandidates.map(([col]) => `\`${col}\``).join(', ');
+    const insertPlaceholders = insertCandidates.map(() => '?').join(', ');
+    const insertValues = insertCandidates.map(([, val]) => val);
     await pool.query(
-      `INSERT INTO weighbridge_sessions (
-        session_id, transaction_no, vehicle_reg_no, party_name, firm_name,
-        timestamp, first_weight, first_weight_time, second_weight, second_weight_time,
-        tare_weight, gross_weight, net_weight, material, rate, moisture, deduction,
-        charges, vehicle_type, quality, bags_bales, agent, village, chess_no, chess_amount,
-        chess_name, location_name, cultivator_name, load_slip_no, mobile_no,
-        final_rate, total_amount, print_options, driver_name, destination,
-        evidence, status, operator_id, operator_name, created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?, ?,
-        NOW(), ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, NOW(), NOW()
-      )`,
-      [
-        sessionId,
-        txNo,
-        b.vehicleRegNo || b.vehicle_reg_no || '',
-        b.partyName || b.party_name || '',
-        b.firmName || b.firm_name || '',
-        firstWeight,
-        toValidDateOrNull(b.firstWeightTime) || (firstWeight !== null ? new Date() : null),
-        secondWeight,
-        toValidDateOrNull(b.secondWeightTime) || (secondWeight !== null ? new Date() : null),
-        tareWeight,
-        grossWeight,
-        netWeight,
-        b.material || b.product || '',
-        b.rate !== undefined ? b.rate : 0,
-        b.moisture !== undefined ? b.moisture : 0,
-        b.deduction !== undefined ? b.deduction : 0,
-        b.charges !== undefined ? b.charges : 0,
-        b.vehicleType || b.vehicle_type || '',
-        b.quality || '',
-        b.bagsBales || b.bags_bales || '',
-        b.agent || '',
-        b.village || '',
-        b.chessNo || b.chess_no || '',
-        b.chessAmount !== undefined ? b.chessAmount : 0,
-        b.chessName || b.chess_name || '',
-        b.locationName || b.location_name || '',
-        b.cultivatorName || b.cultivator_name || '',
-        b.loadSlipNo || b.load_slip_no || '',
-        b.mobileNo || b.mobile_no || '',
-        b.finalRate !== undefined ? b.finalRate : 0,
-        b.totalAmount !== undefined ? b.totalAmount : 0,
-        JSON.stringify(b.printOptions || { printDuplicate: false, printQrCode: true, printImages: true }),
-        b.driverName || b.driver_name || '',
-        b.destination || '',
-        JSON.stringify(b.evidence || []),
-        sessionStatus,
-        b.operatorId || 'OP001',
-        b.operatorName || 'System Operator'
-      ]
+      `INSERT INTO weighbridge_sessions (${insertColsSql}) VALUES (${insertPlaceholders})`,
+      insertValues
     );
 
     await syncSessionToWeighSlip(txNo, b, sessionId, sessionStatus);
@@ -3196,45 +3199,55 @@ app.put('/api/weighbridge/sessions/:id', async (req, res) => {
       });
     }
 
+    const sessionCols = await getTableColumnSet('weighbridge_sessions');
     const updates = [];
     const params = [];
+    const pushUpdate = (col, val) => {
+      if (sessionCols.has(col)) {
+        updates.push(`\`${col}\` = ?`);
+        params.push(val);
+      }
+    };
 
-    if (b.vehicleRegNo !== undefined) { updates.push('vehicle_reg_no = ?'); params.push(b.vehicleRegNo); }
-    if (b.partyName !== undefined) { updates.push('party_name = ?'); params.push(b.partyName); }
-    if (b.firmName !== undefined) { updates.push('firm_name = ?'); params.push(b.firmName); }
-    if (b.firstWeight !== undefined) { updates.push('first_weight = ?'); params.push(b.firstWeight); }
-    if (b.firstWeightTime !== undefined) { updates.push('first_weight_time = ?'); params.push(b.firstWeightTime ? new Date(b.firstWeightTime) : null); }
-    if (b.secondWeight !== undefined) { updates.push('second_weight = ?'); params.push(b.secondWeight); }
-    if (b.secondWeightTime !== undefined) { updates.push('second_weight_time = ?'); params.push(b.secondWeightTime ? new Date(b.secondWeightTime) : null); }
-    if (b.tareWeight !== undefined) { updates.push('tare_weight = ?'); params.push(b.tareWeight); }
-    if (b.grossWeight !== undefined) { updates.push('gross_weight = ?'); params.push(b.grossWeight); }
-    if (b.netWeight !== undefined) { updates.push('net_weight = ?'); params.push(b.netWeight); }
-    if (b.material !== undefined) { updates.push('material = ?'); params.push(b.material); }
-    if (b.product !== undefined) { updates.push('material = ?'); params.push(b.product); }
-    if (b.rate !== undefined) { updates.push('rate = ?'); params.push(b.rate); }
-    if (b.moisture !== undefined) { updates.push('moisture = ?'); params.push(b.moisture); }
-    if (b.deduction !== undefined) { updates.push('deduction = ?'); params.push(b.deduction); }
-    if (b.charges !== undefined) { updates.push('charges = ?'); params.push(b.charges); }
-    if (b.vehicleType !== undefined) { updates.push('vehicle_type = ?'); params.push(b.vehicleType); }
-    if (b.vehicle_type !== undefined) { updates.push('vehicle_type = ?'); params.push(b.vehicle_type); }
-    if (b.quality !== undefined) { updates.push('quality = ?'); params.push(b.quality); }
-    if (b.bagsBales !== undefined) { updates.push('bags_bales = ?'); params.push(b.bagsBales); }
-    if (b.agent !== undefined) { updates.push('agent = ?'); params.push(b.agent); }
-    if (b.village !== undefined) { updates.push('village = ?'); params.push(b.village); }
-    if (b.chessNo !== undefined) { updates.push('chess_no = ?'); params.push(b.chessNo); }
-    if (b.chessAmount !== undefined) { updates.push('chess_amount = ?'); params.push(b.chessAmount); }
-    if (b.chessName !== undefined) { updates.push('chess_name = ?'); params.push(b.chessName); }
-    if (b.finalRate !== undefined) { updates.push('final_rate = ?'); params.push(b.finalRate); }
-    if (b.totalAmount !== undefined) { updates.push('total_amount = ?'); params.push(b.totalAmount); }
-    if (b.printOptions !== undefined) { updates.push('print_options = ?'); params.push(JSON.stringify(b.printOptions)); }
-    if (b.status !== undefined) { updates.push('status = ?'); params.push(b.status); }
-    if (b.evidence !== undefined) { updates.push('evidence = ?'); params.push(JSON.stringify(b.evidence)); }
-    if (b.driverName !== undefined) { updates.push('driver_name = ?'); params.push(b.driverName); }
-    if (b.destination !== undefined) { updates.push('destination = ?'); params.push(b.destination); }
+    if (b.vehicleRegNo !== undefined) pushUpdate('vehicle_reg_no', b.vehicleRegNo);
+    if (b.partyName !== undefined) pushUpdate('party_name', b.partyName);
+    if (b.firmName !== undefined) pushUpdate('firm_name', b.firmName);
+    if (b.firstWeight !== undefined) pushUpdate('first_weight', b.firstWeight !== null ? toSafeNumber(b.firstWeight, null) : null);
+    if (b.firstWeightTime !== undefined) pushUpdate('first_weight_time', toValidDateOrNull(b.firstWeightTime));
+    if (b.secondWeight !== undefined) pushUpdate('second_weight', b.secondWeight !== null ? toSafeNumber(b.secondWeight, null) : null);
+    if (b.secondWeightTime !== undefined) pushUpdate('second_weight_time', toValidDateOrNull(b.secondWeightTime));
+    if (b.tareWeight !== undefined) pushUpdate('tare_weight', b.tareWeight !== null ? toSafeNumber(b.tareWeight, null) : null);
+    if (b.grossWeight !== undefined) pushUpdate('gross_weight', b.grossWeight !== null ? toSafeNumber(b.grossWeight, null) : null);
+    if (b.netWeight !== undefined) pushUpdate('net_weight', b.netWeight !== null ? toSafeNumber(b.netWeight, null) : null);
+    if (b.material !== undefined) pushUpdate('material', b.material);
+    if (b.product !== undefined) {
+      if (b.material === undefined) pushUpdate('material', b.product);
+      pushUpdate('product', b.product);
+    }
+    if (b.rate !== undefined) pushUpdate('rate', toSafeNumber(b.rate, 0));
+    if (b.moisture !== undefined) pushUpdate('moisture', toSafeNumber(b.moisture, 0));
+    if (b.deduction !== undefined) pushUpdate('deduction', toSafeNumber(b.deduction, 0));
+    if (b.charges !== undefined) pushUpdate('charges', toSafeNumber(b.charges, 0));
+    if (b.vehicleType !== undefined) pushUpdate('vehicle_type', b.vehicleType);
+    if (b.vehicle_type !== undefined) pushUpdate('vehicle_type', b.vehicle_type);
+    if (b.quality !== undefined) pushUpdate('quality', b.quality);
+    if (b.bagsBales !== undefined) pushUpdate('bags_bales', b.bagsBales);
+    if (b.agent !== undefined) pushUpdate('agent', b.agent);
+    if (b.village !== undefined) pushUpdate('village', b.village);
+    if (b.chessNo !== undefined) pushUpdate('chess_no', b.chessNo);
+    if (b.chessAmount !== undefined) pushUpdate('chess_amount', toSafeNumber(b.chessAmount, 0));
+    if (b.chessName !== undefined) pushUpdate('chess_name', b.chessName);
+    if (b.finalRate !== undefined) pushUpdate('final_rate', toSafeNumber(b.finalRate, 0));
+    if (b.totalAmount !== undefined) pushUpdate('total_amount', toSafeNumber(b.totalAmount, 0));
+    if (b.printOptions !== undefined) pushUpdate('print_options', JSON.stringify(b.printOptions));
+    if (b.status !== undefined) pushUpdate('status', b.status);
+    if (b.evidence !== undefined) pushUpdate('evidence', JSON.stringify(b.evidence));
+    if (b.driverName !== undefined) pushUpdate('driver_name', b.driverName);
+    if (b.destination !== undefined) pushUpdate('destination', b.destination);
 
     if (updates.length === 0) return res.status(400).json({ error: 'No fields to update' });
 
-    updates.push('updated_at = NOW()');
+    if (sessionCols.has('updated_at')) updates.push('updated_at = NOW()');
 
     if (isNumeric) {
       await pool.query(`UPDATE weighbridge_sessions SET ${updates.join(', ')} WHERE transaction_no = ? OR session_id = ?`, [...params, parseInt(req.params.id), req.params.id]);

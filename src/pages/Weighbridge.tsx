@@ -35,7 +35,7 @@ import { ThirdPartyScaleModal } from '@/components/weighbridge/ThirdPartyScaleMo
 import { useToast } from '@/hooks/use-toast';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { canUserPrintImages, isSuperAdminRole } from '@/types/auth';
+import { canUserPrintImages, isAdminMobileEligible, isSuperAdminRole } from '@/types/auth';
 import { WeighSlip } from '@/types/weighbridge';
 import { api } from '@/lib/api';
 import { COTTON_PRODUCTS, VEHICLE_TYPES, QUALITY_GRADES } from '@/constants/products';
@@ -94,7 +94,7 @@ export const Weighbridge: React.FC = () => {
   const canOperateScale = isSuperAdmin || hasPermission('weighbridge:operate');
   const canPrintSlip = isSuperAdmin || hasPermission('weighbridge:print');
   const canOpenReportsModal = isSuperAdmin || hasPermission('weighbridge:reports_modal') || canAccessRoute('/reports');
-  const isAdmin = canManualOverride;
+  const isAdmin = isAdminMobileEligible(user, role) || hasPermission('all:manage') || hasPermission('weighbridge:edit_completed');
   const canPrintImages = canUserPrintImages(user, role);
 
   useEffect(() => {

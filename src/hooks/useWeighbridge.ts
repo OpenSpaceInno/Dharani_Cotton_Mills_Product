@@ -3,7 +3,7 @@ import { WeightReading, WeighbridgeSession, WeighSlip, Evidence, PrintOptions } 
 import { api } from '@/lib/api';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { isSuperAdminRole } from '@/types/auth';
+import { isAdminMobileEligible } from '@/types/auth';
 import { formatToDDMMYYYY, formatToHHMMSS, getCurrentDateTimeStamp } from '@/utils/dateTimeFormatters';
 import { toast } from '@/hooks/use-toast';
 
@@ -933,7 +933,7 @@ export const useWeighbridge = () => {
   // Check whether current form displays a completed record (both weights captured & saved -> locked read-only)
   const { user, role, hasPermission } = useAuth();
   const isAdminEditor = useMemo(
-    () => isSuperAdminRole(user, role) || hasPermission('override:approve') || hasPermission('weighbridge:edit_completed'),
+    () => isAdminMobileEligible(user, role) || hasPermission('all:manage') || hasPermission('weighbridge:edit_completed'),
     [user, role, hasPermission]
   );
 
@@ -966,6 +966,18 @@ export const useWeighbridge = () => {
 
   const isHistoricalRecord = useMemo(() => {
     if (!matchingSessionRecord) return false;
+    if (loadedPendingTxNo !== null && loadedPendingTxNo === formData.transactionNo) {
+      return false;
+    }
+    const storedStatus = String(matchingSessionRecord.status || '').toLowerCase();
+    const hasStoredSecond =
+      matchingSessionRecord.secondWeight !== null &&
+      matchingSessionRecord.secondWeight !== undefined &&
+      Number(matchingSessionRecord.secondWeight) > 0;
+    // Open pending 1st-weight records must remain completable by operators
+    if (!hasStoredSecond && storedStatus !== 'completed') {
+      return false;
+    }
     const rawDate = (matchingSessionRecord as any).createdAt || matchingSessionRecord.timestamp || matchingSessionRecord.firstWeightTime || formData.firstWeightDate;
     if (!rawDate) return false;
     const recFormatted = formatToDDMMYYYY(rawDate);
@@ -978,7 +990,7 @@ export const useWeighbridge = () => {
     const recKey = toKey(recFormatted);
     const todayKey = toKey(todayFormatted);
     return Boolean(recKey && todayKey && recKey < todayKey);
-  }, [matchingSessionRecord, formData.firstWeightDate]);
+  }, [matchingSessionRecord, formData.firstWeightDate, formData.transactionNo, loadedPendingTxNo]);
 
   const isLockedRecord = isCompletedRecord || isHistoricalRecord;
 
@@ -1261,6 +1273,11 @@ export const useWeighbridge = () => {
     }
 
     payload.status = transactionStatus;
+    const apiPayload: any = {
+      ...payload,
+      isNewEntry: !isPendingVehicle && !options?.allowAdminOverride && !isLockedRecord,
+      allowAdminOverride: Boolean(options?.allowAdminOverride),
+    };
 
     // Prepare WeighSlip snapshot before handleNew() clears the form
     const now = new Date();
@@ -1330,7 +1347,16 @@ export const useWeighbridge = () => {
     };
 
     try {
-      await api.createWeighbridgeSession(payload);
+      const saveRes: any = await api.createWeighbridgeSession(apiPayload);
+      if (saveRes?.transactionNo && Number(saveRes.transactionNo) !== Number(payload.transactionNo)) {
+        payload.transactionNo = Number(saveRes.transactionNo);
+        slip.transactionNo = Number(saveRes.transactionNo);
+        slip.slipNumber = `WS-${saveRes.transactionNo}`;
+      }
+      if (saveRes?.sessionId) {
+        payload.sessionId = saveRes.sessionId;
+        slip.sessionId = saveRes.sessionId;
+      }
       api.createWeighSlip(slip).catch((e) => console.warn('Weigh slip save to DB warning:', e));
 
       if (isCompleted) {
@@ -1411,16 +1437,16 @@ export const useWeighbridge = () => {
       }
       await refreshTerminalData();
       return payload;
-    } catch (err) {
+    } catch (err: any) {
       console.error('Save session error:', err);
       toast({
         title: 'Save Failed',
-        description: 'Could not save weighbridge record to database. Please try again.',
+        description: err?.message ? `Could not save weighbridge record: ${err.message}` : 'Could not save weighbridge record to database. Please try again.',
         variant: 'destructive',
       });
       return null;
     }
-  }, [isCompletedRecord, buildSessionPayload, formData, currentWeight.weight, refreshTerminalData, handleNew, toast, company, evidenceList, calculations, loadedPendingTxNo, pendingVehicles]);
+  }, [isCompletedRecord, isLockedRecord, isAdminEditor, buildSessionPayload, formData, currentWeight.weight, refreshTerminalData, handleNew, toast, company, evidenceList, calculations, loadedPendingTxNo, pendingVehicles]);
 
   // Confirm OK on Centered Save Success Popup -> triggers automatic print if initiated via Save & Print (F4)
   const confirmSaveSuccessPopup = useCallback(() => {
