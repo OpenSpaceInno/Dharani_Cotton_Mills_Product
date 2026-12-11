@@ -30,7 +30,6 @@ export default function MobileGateMonitor() {
     latestValidVehicle: null,
   });
   const [selectedCamId, setSelectedCamId] = useState<string>('cam_gate_1');
-  const [captureScope, setCaptureScope] = useState<'all' | 'camera'>('all');
   const [plateFilter, setPlateFilter] = useState<'all' | 'valid'>('all');
   const [streamKey, setStreamKey] = useState<number>(() => Date.now());
   const [liveStreamOk, setLiveStreamOk] = useState<boolean>(false);
@@ -61,7 +60,7 @@ export default function MobileGateMonitor() {
   );
 
   useEffect(() => {
-    loadGateFeed(selectedCamId, false);
+    loadGateFeed(selectedCamId, true);
     const intervalId = setInterval(() => {
       loadGateFeed(selectedCamId, true);
     }, 60000);
@@ -108,9 +107,7 @@ export default function MobileGateMonitor() {
 
   const selectedCameraObj = feed.cameras.find((c) => c.id === selectedCamId);
   const activeCameraName = formatMobileCameraName(selectedCameraObj || { id: selectedCamId });
-  const baseCaptures = captureScope === 'all' && Array.isArray(feed.allEvents) && feed.allEvents.length > 0
-    ? feed.allEvents
-    : feed.events;
+  const baseCaptures = Array.isArray(feed.events) ? feed.events : [];
   const visibleCaptures = plateFilter === 'valid'
     ? baseCaptures.filter((e) => e.plateCaptured !== false)
     : baseCaptures;
@@ -241,7 +238,7 @@ export default function MobileGateMonitor() {
         {/* Active Vehicle Registration Bar */}
         <div className="px-3.5 py-3 bg-slate-950/70 border-t border-slate-800 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[11px] text-slate-400 uppercase font-semibold">Latest Vehicle Number (All FTPs)</div>
+            <div className="text-[11px] text-slate-400 uppercase font-semibold">Latest Vehicle Number</div>
             <div className={`text-base font-extrabold font-mono truncate ${latestVehicleEvent?.plateCaptured === false ? 'text-amber-300' : 'text-amber-400'}`}>
               {latestVehicleEvent?.vehicleRegNo || 'Waiting for vehicle'}
             </div>
@@ -270,65 +267,39 @@ export default function MobileGateMonitor() {
         </div>
       </div>
 
-      {/* Recent Gate & Platform Captures Across All FTPs */}
+      {/* Recent Gate & Platform Captures for Active Camera Tab */}
       <div className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-bold text-slate-200">Recent Gate &amp; Platform Captures</div>
           <span className="text-[11px] text-slate-400 truncate max-w-[140px]">
-            {captureScope === 'all' ? 'All FTP Cameras' : activeCameraName}
+            {activeCameraName}
           </span>
         </div>
 
-        {/* Scope & Plate Clarity Filters */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setCaptureScope('all')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                captureScope === 'all'
-                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  : 'bg-slate-950 text-slate-400 border-slate-800'
-              }`}
-            >
-              All FTPs
-            </button>
-            <button
-              type="button"
-              onClick={() => setCaptureScope('camera')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                captureScope === 'camera'
-                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  : 'bg-slate-950 text-slate-400 border-slate-800'
-              }`}
-            >
-              Selected Camera
-            </button>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setPlateFilter('all')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                plateFilter === 'all'
-                  ? 'bg-amber-500 text-slate-950 border-amber-400'
-                  : 'bg-slate-950 text-slate-400 border-slate-800'
-              }`}
-            >
-              All Images
-            </button>
-            <button
-              type="button"
-              onClick={() => setPlateFilter('valid')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                plateFilter === 'valid'
-                  ? 'bg-amber-500 text-slate-950 border-amber-400'
-                  : 'bg-slate-950 text-slate-400 border-slate-800'
-              }`}
-            >
-              Valid Plates Only
-            </button>
-          </div>
+        {/* Plate Clarity Filter */}
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => setPlateFilter('all')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              plateFilter === 'all'
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'bg-slate-950 text-slate-400 border-slate-800'
+            }`}
+          >
+            All Images
+          </button>
+          <button
+            type="button"
+            onClick={() => setPlateFilter('valid')}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+              plateFilter === 'valid'
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'bg-slate-950 text-slate-400 border-slate-800'
+            }`}
+          >
+            Valid Plates Only
+          </button>
         </div>
 
         {loadingCaptures && visibleCaptures.length === 0 ? (
@@ -337,7 +308,7 @@ export default function MobileGateMonitor() {
           <p className="text-xs text-slate-400 py-4 text-center">
             {plateFilter === 'valid'
               ? 'No captures with clearly recognized vehicle numbers yet.'
-              : `No captures found for ${captureScope === 'all' ? 'FTP cameras' : activeCameraName}.`}
+              : `No captures found for ${activeCameraName}.`}
           </p>
         ) : (
           <div className="divide-y divide-slate-800">

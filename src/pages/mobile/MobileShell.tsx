@@ -308,6 +308,9 @@ export default function MobileShell() {
     const pollTimer = setInterval(syncAlerts, 12000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
+        if (typeof window !== 'undefined' && window.DharaniNativeNotifier) {
+          setNotifPerm(window.DharaniNativeNotifier.hasNotificationPermission() ? 'granted' : 'default');
+        }
         syncAlerts();
       }
     };

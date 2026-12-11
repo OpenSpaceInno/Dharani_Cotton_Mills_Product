@@ -11,7 +11,7 @@ const MOCK_PLATES = new Set(['KA05AB1234', 'MH02CD5678', 'DL01EF9012', 'TN09GH34
 export function isValidStandardPlate(plate = '') {
   const clean = String(plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
   if (!clean || MOCK_PLATES.has(clean)) return false;
-  return Boolean(ftpAnprWatcher?.isStandardVehiclePlate?.(clean));
+  return Boolean(ftpAnprWatcher?.isAlertablePlate?.(clean) || ftpAnprWatcher?.isStandardVehiclePlate?.(clean));
 }
 
 /**
@@ -206,6 +206,10 @@ async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit
     const cropEvents = [];
 
     for (const item of images) {
+      // Exclude mirrored Platform 1/2 overview frames from polluting Entry Gate (dharani1) tab listings
+      if (profile.cameraId === 'cam_gate_1' && (item.name.includes('192.168.10.202') || item.name.includes('192.168.10.203'))) {
+        continue;
+      }
       const sortTime = ftpAnprWatcher.extractTimestampFromName(item.name, item.modifiedAt || item.rawModifiedAt);
       if (item.name.includes('_LICENSE_PLATE_DETECTION')) {
         overviews.push({

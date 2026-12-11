@@ -131,6 +131,14 @@ class FtpAnprWatcher {
     return this.isStandardVehiclePlate(clean) || /^[A-Z]{2}[0-9]{1,2}[A-Z0-9]{2,8}$/.test(clean);
   }
 
+  isAlertablePlate(plate = '') {
+    const clean = String(plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    if (this.isStandardVehiclePlate(clean)) return true;
+    // Allow 1-char OCR slips on genuine plates (e.g. T07UH1192, AP230640, S25T1234) while rejecting pure numeric noise
+    if (clean.length < 7 || clean.length > 12) return false;
+    return /^[A-Z]{1,3}[0-9]{1,2}[A-Z0-9]{1,4}[0-9]{3,4}$/.test(clean) && /[A-Z]/.test(clean) && /[0-9]{3,}/.test(clean);
+  }
+
   getPlateQualityScore(plate = '') {
     if (this.isStandardVehiclePlate(plate)) return 2;
     if (this.isNearStandardPlate(plate)) return 1;
@@ -639,7 +647,8 @@ class FtpAnprWatcher {
           const localUrl = await cacheSnapshotLocally(snapTarget);
           if (localUrl) newFile.imageUrl = localUrl;
 
-          if (sourceCfg.user !== this.demoConfig.user) {
+          const isSharedDemoTarget = String(sourceCfg.user || '').toLowerCase() === String(this.demoConfig.user || '').toLowerCase();
+          if (!isSharedDemoTarget && defaultCameraId === 'cam_gate_1' && String(this.demoConfig.user || '').toLowerCase() !== 'dharani1') {
             await this.mirrorToDharani(newFile.remotePath, newFile.fileName, sourceCfg);
             if (matchedOv && !this.processedFiles.has(`${processedKeyPrefix}${matchedOv.name}`)) {
               this.processedFiles.add(`${processedKeyPrefix}${matchedOv.name}`);
@@ -649,13 +658,18 @@ class FtpAnprWatcher {
             this.processedFiles.add(`${processedKeyPrefix}${matchedOv.name}`);
           }
 
-          await this.recordDetectionToDb({ ...newFile, emitAlert: Boolean(newFile.isValidPlate) });
+          await this.recordDetectionToDb({ ...newFile, emitAlert: this.isAlertablePlate(newFile.plate) });
         }
 
-        // Only run OCR fallback if no filename-based plate was seen recently
-        if (defaultCameraId === 'cam_scale_1' && !detectedFiles.some(df => df.isValidPlate && Date.now() - (df.sortTime || 0) < 2 * 60 * 1000)) {
+        // Run OCR fallback on Entry Gate (cam_gate_1) or Platform cameras when an overview arrives without a plate filename
+        if (!detectedFiles.some(df => this.isAlertablePlate(df.plate) && Date.now() - (df.sortTime || 0) < 2 * 60 * 1000)) {
           const recentNewOverviews = overviewList
-            .filter(ov => !this.processedFiles.has(`${processedKeyPrefix}${ov.name}`) && Date.now() - (ov.sortTime || 0) < 2 * 60 * 1000)
+            .filter(ov => {
+              if (this.processedFiles.has(`${processedKeyPrefix}${ov.name}`)) return false;
+              if (Date.now() - (ov.sortTime || 0) >= 5 * 60 * 1000) return false;
+              if (defaultCameraId === 'cam_gate_1' && (ov.name.includes('192.168.10.202') || ov.name.includes('192.168.10.203'))) return false;
+              return true;
+            })
             .sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0));
           for (const ov of recentNewOverviews.slice(0, 1)) {
             this.processedFiles.add(`${processedKeyPrefix}${ov.name}`);
@@ -665,21 +679,27 @@ class FtpAnprWatcher {
             if (localUrl) {
               try {
                 const imgBuf = fs.readFileSync(path.join(snapshotsDir, ov.name));
-                const ocrRes = await anprProcessor.detectPlate(imgBuf, 'cam_scale_1').catch(() => null);
+                const ocrRes = await anprProcessor.detectPlate(imgBuf, defaultCameraId).catch(() => null);
                 const topOcrPlate = ocrRes?.plates?.[0]?.plate;
-                if (ocrRes?.success && topOcrPlate && this.isStandardVehiclePlate(topOcrPlate)) {
+                if (ocrRes?.success && topOcrPlate && this.isAlertablePlate(topOcrPlate)) {
                   const dt = new Date(ov.sortTime || Date.now());
                   const pad = (n) => String(n).padStart(2, '0');
                   const tsStr = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+                  const ocrSource = defaultCameraId === 'cam_scale_1'
+                    ? 'Weighbridge Platform 1 Camera (192.168.10.202 FTP OCR)'
+                    : defaultCameraId === 'cam_gate_3'
+                      ? 'Weighbridge Platform 2 Camera (192.168.10.203 FTP OCR)'
+                      : 'Entry Gate Camera (192.168.10.201 FTP OCR)';
                   await this.recordDetectionToDb({
                     plate: ocrRes.plates[0].plate,
                     fileName: ov.name,
-                    cameraId: 'cam_scale_1',
-                    source: 'Weighbridge Platform 1 Camera (192.168.10.202 FTP OCR)',
+                    cameraId: defaultCameraId,
+                    source: ocrSource,
                     sortTime: ov.sortTime || Date.now(),
                     timestamp: tsStr,
                     imageUrl: localUrl,
                     force: true,
+                    emitAlert: true,
                   });
                 }
               } catch { }
@@ -741,7 +761,7 @@ class FtpAnprWatcher {
       for (const newFile of [...newFiles].reverse()) {
         this.processedFiles.add(newFile.fileName);
         console.log(`📸 [FTP ANPR] DETECTED VEHICLE DIRECTLY IN /Dharani: ${newFile.plate}`);
-        await this.recordDetectionToDb({ ...newFile, emitAlert: Boolean(newFile.isValidPlate) });
+        await this.recordDetectionToDb({ ...newFile, emitAlert: this.isAlertablePlate(newFile.plate) });
       }
 
     } catch (err) {
@@ -910,7 +930,7 @@ class FtpAnprWatcher {
 
       const camLatest = await this.getLatestFromCameraSource().catch(() => null);
       if (camLatest) {
-        await this.mirrorToDharani(camLatest.remotePath, camLatest.fileName).catch(() => {});
+        await this.mirrorToDharani(camLatest.remotePath, camLatest.fileName).catch(() => { });
         return await this.recordDetectionToDb({ ...camLatest, force: true, emitAlert: false });
       }
       return null;

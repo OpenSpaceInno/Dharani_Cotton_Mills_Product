@@ -1800,6 +1800,56 @@ app.post('/api/gate/ftp-sync-now', async (req, res) => {
   }
 });
 
+/**
+ * Determine IN vs OUT direction for camera gate captures based on recent entry & weighment state.
+ */
+async function resolveGateAlertDirection(vehicleRegNo, cameraId = 'cam_gate_1') {
+  const cleanPlate = String(vehicleRegNo || '').replace(/\s+/g, '').toUpperCase();
+  if (!cleanPlate) return 'IN';
+  // Platform 1 scale camera captures active weighing arrivals as IN; 2nd-weight completion/clear emits OUT
+  if (isPlatform1CameraId(cameraId, '')) {
+    return 'IN';
+  }
+  try {
+    const [alertRows] = await pool.query(
+      `SELECT direction, created_at FROM mobile_alerts
+       WHERE REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
+         AND created_at >= DATE_SUB(NOW(), INTERVAL 12 HOUR)
+       ORDER BY created_at DESC LIMIT 1`,
+      [cleanPlate]
+    );
+    const lastAlert = alertRows?.[0] || null;
+    if (lastAlert) {
+      const lastDir = String(lastAlert.direction || '').toUpperCase();
+      const elapsedMs = Date.now() - new Date(lastAlert.created_at).getTime();
+      if (lastDir === 'OUT') {
+        return 'IN';
+      }
+      if (lastDir === 'IN' && elapsedMs >= 3 * 60 * 1000) {
+        return 'OUT';
+      }
+    }
+
+    const [slipRows] = await pool.query(
+      `SELECT status, second_weight, second_weight_time, created_at
+       FROM weighbridge_sessions
+       WHERE REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
+         AND created_at >= DATE_SUB(NOW(), INTERVAL 12 HOUR)
+       ORDER BY created_at DESC LIMIT 1`,
+      [cleanPlate]
+    );
+    const latestSess = slipRows?.[0] || null;
+    if (latestSess) {
+      const st = String(latestSess.status || '').toLowerCase();
+      const completed = st === 'completed' || st === 'closed' || (Number(latestSess.second_weight || 0) > 0 && Boolean(latestSess.second_weight_time));
+      if (completed) {
+        return 'OUT';
+      }
+    }
+  } catch {}
+  return 'IN';
+}
+
 // POST /api/gate/latest-vehicle (Pushed by Gate Monitor when camera detects a plate)
 app.post('/api/gate/latest-vehicle', async (req, res) => {
   try {
@@ -1862,13 +1912,17 @@ app.post('/api/gate/latest-vehicle', async (req, res) => {
     }
 
     gateVehicleClearedAt = 0;
+    const resolvedDir = await resolveGateAlertDirection(cleanPlate, cameraId);
     recordAndEmitVehicleAlert({
-      direction: 'IN',
+      direction: resolvedDir,
       vehicleRegNo: cleanPlate,
       cameraId,
       source,
       confidence,
       imageUrl,
+      details: resolvedDir === 'OUT'
+        ? `${cleanPlate} exited via ${source || 'Entry Gate Camera'}`
+        : `${cleanPlate} entered yard via ${source || 'Entry Gate Camera'}`,
     }).catch(() => {});
     const cacheEntry = {
       vehicleRegNo: cleanPlate,
@@ -6668,7 +6722,7 @@ async function startServer() {
     ventekSerialService.start();
     
     // Start FTP ANPR camera watcher and sync new FTP detections to gate cache
-    ftpAnprWatcher.onDetection((detection) => {
+    ftpAnprWatcher.onDetection(async (detection) => {
       if (detection && detection.vehicleRegNo) {
         const detectionMs = Number(detection.sortTime) || Date.now();
         if (detectionMs > gateVehicleClearedAt) {
@@ -6679,16 +6733,21 @@ async function startServer() {
         }
         latestGateVehicleCache = detection;
 
-        const isFreshCapture = Date.now() - detectionMs <= 5 * 60 * 1000;
+        const isFreshCapture = Date.now() - detectionMs <= 20 * 60 * 1000;
         const isAfterClear = detectionMs >= Math.max(gateVehicleClearedAt || 0, lastPlatformClearedAt || 0);
         if (detection.emitAlert !== false && isFreshCapture && isAfterClear) {
+          const camId = detection.cameraId || 'cam_gate_1';
+          const resolvedDir = await resolveGateAlertDirection(detection.vehicleRegNo, camId);
           recordAndEmitVehicleAlert({
-            direction: 'IN',
+            direction: resolvedDir,
             vehicleRegNo: detection.vehicleRegNo,
-            cameraId: detection.cameraId || 'cam_gate_1',
+            cameraId: camId,
             source: detection.source || 'FTP ANPR Camera',
             confidence: detection.confidence || 0.98,
             imageUrl: detection.imageUrl || detection.evidenceImageUrl || '',
+            details: resolvedDir === 'OUT'
+              ? `${detection.vehicleRegNo} exited via ${detection.source || 'Entry Gate Camera'}`
+              : `${detection.vehicleRegNo} entered yard via ${detection.source || 'Entry Gate Camera'}`,
           }).catch(() => {});
         }
       }

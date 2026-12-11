@@ -58,40 +58,45 @@ export async function recordAndEmitVehicleAlert({
   const cleanPlate = String(vehicleRegNo || '').replace(/\s+/g, '').toUpperCase();
   if (!cleanPlate) return null;
 
-  const dir = String(direction).toUpperCase() === 'OUT' ? 'OUT' : 'IN';
-  const dedupKey = `${dir}:${cleanPlate}`;
-  const lastAt = recentAlertMap.get(dedupKey) || 0;
-  const now = Date.now();
+    const dir = String(direction).toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+    const dedupKey = `${dir}:${cleanPlate}`;
+    const lastAt = recentAlertMap.get(dedupKey) || 0;
+    const now = Date.now();
 
-  if (!force && now - lastAt < DEDUP_WINDOW_MS) {
-    return null;
-  }
+    if (!force && lastAt > 0 && now - lastAt < DEDUP_WINDOW_MS) {
+      return null;
+    }
 
-  // Also check recent DB history on cold-start cache misses so backend restarts don't re-alert stationary trucks
-  if (!force && lastAt === 0) {
-    try {
-      const [recentDbRows] = await pool.query(
-        `SELECT created_at FROM mobile_alerts
-         WHERE direction = ? AND REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
-         ORDER BY created_at DESC LIMIT 1`,
-        [dir, cleanPlate]
-      );
-      if (recentDbRows && recentDbRows.length > 0 && recentDbRows[0].created_at) {
-        const lastDbMs = new Date(recentDbRows[0].created_at).getTime();
-        // Account for UTC vs local MySQL offset when created_at was inserted via UTC ISO string
-        const elapsedMs = Math.min(
-          Math.abs(now - lastDbMs),
-          Math.abs(now - (lastDbMs - 5.5 * 3600 * 1000))
+    // Check recent DB history on cold-start cache misses so backend restarts don't re-alert stationary trucks
+    if (!force && lastAt === 0) {
+      try {
+        const [recentDbRows] = await pool.query(
+          `SELECT direction, created_at FROM mobile_alerts
+           WHERE REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
+           ORDER BY created_at DESC LIMIT 1`,
+          [cleanPlate]
         );
-        if (Number.isFinite(elapsedMs) && elapsedMs < DEDUP_WINDOW_MS) {
-          recentAlertMap.set(dedupKey, now - elapsedMs);
-          return null;
+        if (recentDbRows && recentDbRows.length > 0 && recentDbRows[0].created_at) {
+          const lastDir = String(recentDbRows[0].direction || '').toUpperCase();
+          if (lastDir === dir) {
+            const lastDbMs = new Date(recentDbRows[0].created_at).getTime();
+            const elapsedMs = now - lastDbMs;
+            if (Number.isFinite(elapsedMs) && elapsedMs >= 0 && elapsedMs < DEDUP_WINDOW_MS) {
+              recentAlertMap.set(dedupKey, now - elapsedMs);
+              return null;
+            }
+          }
         }
-      }
-    } catch {}
-  }
+      } catch {}
+    }
 
-  recentAlertMap.set(dedupKey, now);
+    recentAlertMap.set(dedupKey, now);
+
+    // Clear opposite direction short cache when a genuine direction flip (IN <-> OUT) occurs
+    const oppKey = `${dir === 'OUT' ? 'IN' : 'OUT'}:${cleanPlate}`;
+    if (recentAlertMap.has(oppKey)) {
+      recentAlertMap.delete(oppKey);
+    }
 
   // Bound dedup map memory
   if (recentAlertMap.size > 500) {

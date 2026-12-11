@@ -211,7 +211,7 @@ export default function MobileDashboard() {
           <div className="text-2xl font-extrabold text-white">
             {kpis.vehiclesTotalToday ?? Math.max(kpis.vehiclesInToday || 0, kpis.vehiclesOutToday || 0)}
           </div>
-          <div className="text-[11px] text-emerald-300/80">Unique vehicles (IN &amp; OUT = 1)</div>
+          <div className="text-[11px] text-emerald-300/80">Total active today</div>
         </div>
 
         <div className="p-3.5 rounded-2xl bg-gradient-to-br from-amber-500/20 via-orange-950/40 to-slate-900 border border-amber-500/40 space-y-1 shadow-sm">

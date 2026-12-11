@@ -417,7 +417,7 @@ router.get('/gate-feed', async (req, res) => {
     `);
 
     const requestedCamId = String(req.query.cameraId || '').trim();
-    const scopeAll = !requestedCamId || requestedCamId.toUpperCase() === 'ALL' || String(req.query.scope || '').toLowerCase() === 'all';
+    const scopeAll = requestedCamId.toUpperCase() === 'ALL' || String(req.query.scope || '').toLowerCase() === 'all';
     const activeCamId =
       cameras.find((c) => c.device_id === requestedCamId)?.device_id ||
       cameras.find((c) => c.device_id === 'cam_gate_1')?.device_id ||
@@ -425,27 +425,36 @@ router.get('/gate-feed', async (req, res) => {
       'cam_gate_1';
     const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    // Always scan ALL FTP camera locations (dharani1, dharani2, dharani3, /Dharani)
-    const [statusMap, combined] = await Promise.all([
-      loadVehicleWeighmentStatusMap(),
-      listCombinedAllFtpCaptures(pool, { refresh: forceRefresh, limit: 35 }),
-    ]);
-
-    const annotateDirection = (ev) => ({
+    const annotateDirection = (statusMap) => (ev) => ({
       ...ev,
       direction: ev.plateCaptured
         ? resolveDirectionForVehicle(statusMap, ev.vehicleRegNo, ev.direction)
         : (ev.direction || 'IN'),
     });
 
-    const allEvents = (combined.captures || []).map(annotateDirection);
-    let events = scopeAll
-      ? allEvents
-      : allEvents.filter((ev) => ev.cameraId === activeCamId);
+    let statusMap;
+    let events = [];
+    let allEvents = [];
+    let ftpUser = null;
 
-    if (!scopeAll && events.length === 0) {
-      const singleRes = await listRecentFtpCapturesForCamera(pool, activeCamId, { refresh: forceRefresh, limit: 15 });
-      events = (singleRes.captures || []).map(annotateDirection);
+    if (scopeAll) {
+      const [sMap, combined] = await Promise.all([
+        loadVehicleWeighmentStatusMap(),
+        listCombinedAllFtpCaptures(pool, { refresh: forceRefresh, limit: 35 }),
+      ]);
+      statusMap = sMap;
+      allEvents = (combined.captures || []).map(annotateDirection(statusMap));
+      events = allEvents;
+      ftpUser = 'ALL';
+    } else {
+      const [sMap, singleRes] = await Promise.all([
+        loadVehicleWeighmentStatusMap(),
+        listRecentFtpCapturesForCamera(pool, activeCamId, { refresh: forceRefresh, limit: 25 }),
+      ]);
+      statusMap = sMap;
+      ftpUser = singleRes.ftpUser || null;
+      events = (singleRes.captures || []).map(annotateDirection(statusMap));
+      allEvents = events;
     }
 
     // Fallback to DB anpr_events when FTP listing returned nothing
@@ -491,13 +500,13 @@ router.get('/gate-feed', async (req, res) => {
     }
 
     const latestValidVehicle =
-      allEvents.find((ev) => ev.plateCaptured) ||
       events.find((ev) => ev.plateCaptured) ||
+      allEvents.find((ev) => ev.plateCaptured) ||
       null;
 
     res.json({
       activeCameraId: activeCamId,
-      ftpUser: scopeAll ? 'ALL' : null,
+      ftpUser,
       cameras: cameras.map((c) => ({
         id: c.device_id,
         name: c.name,
