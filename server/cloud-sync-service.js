@@ -377,8 +377,9 @@ export class CloudSyncService {
       }
       if (directRes?.error) {
         lastError = `Direct MySQL: ${directRes.error}`;
-        // Pause direct MySQL retries for 60s when HTTP fallback can handle traffic immediately
-        this.directMysqlCooldownUntil = Date.now() + 60000;
+        const isAuthOrConfigErr = /access denied|unknown database|getaddrinfo|enotfound/i.test(String(directRes.error));
+        // Pause direct MySQL retries for 30 mins on persistent auth/config refusal so HTTPS fallback stays primary without log noise
+        this.directMysqlCooldownUntil = Date.now() + (isAuthOrConfigErr ? 30 * 60 * 1000 : 60000);
       }
     }
 

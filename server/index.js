@@ -1492,14 +1492,16 @@ app.get('/api/gate/latest-vehicle', async (req, res) => {
         gateFtp,
       ]);
 
-      // Periodically refresh directly from FTP when no fresh (<15s) cache hit exists
-      if ((!cachedBest || Date.now() - lastGateScopeRecoveryAt > 15000) && Date.now() - lastGateScopeRecoveryAt > 4000) {
+      // Periodically refresh directly from FTP only when cache is absent or stale (>45s); never trigger mobile alerts on UI polling fallback
+      const cachedAgeMs = cachedBest?.sortTime ? Math.max(0, Date.now() - Number(cachedBest.sortTime)) : Infinity;
+      if ((!cachedBest || (cachedAgeMs > 45000 && Date.now() - lastGateScopeRecoveryAt > 45000)) && Date.now() - lastGateScopeRecoveryAt > 10000) {
         lastGateScopeRecoveryAt = Date.now();
         try {
           const ftpGate = await ftpAnprWatcher.syncLatestPlatform1Fallback({
             minAllowedTime,
             maxAgeMs: 24 * 60 * 60 * 1000,
             includeAllGateSources: true,
+            emitAlert: false,
           });
           if (ftpGate && ftpGate.vehicleRegNo) {
             if (isPlatform1CameraId(ftpGate.cameraId, ftpGate.source)) {
@@ -1610,6 +1612,7 @@ app.get('/api/gate/latest-vehicle', async (req, res) => {
         const ftpFallback = await ftpAnprWatcher.syncLatestPlatform1Fallback({
           minAllowedTime: dharani2MinTs,
           cameraIp: p1Info.ip || '192.168.10.202',
+          emitAlert: false,
         });
         if (ftpFallback && ftpFallback.vehicleRegNo) {
           latestPlatform1VehicleCache = ftpFallback;
@@ -6667,21 +6670,27 @@ async function startServer() {
     // Start FTP ANPR camera watcher and sync new FTP detections to gate cache
     ftpAnprWatcher.onDetection((detection) => {
       if (detection && detection.vehicleRegNo) {
-        if ((detection.sortTime || Date.now()) > gateVehicleClearedAt) {
+        const detectionMs = Number(detection.sortTime) || Date.now();
+        if (detectionMs > gateVehicleClearedAt) {
           gateVehicleClearedAt = 0;
         }
         if (isPlatform1CameraId(detection.cameraId, detection.source)) {
           latestPlatform1VehicleCache = detection;
         }
         latestGateVehicleCache = detection;
-        recordAndEmitVehicleAlert({
-          direction: 'IN',
-          vehicleRegNo: detection.vehicleRegNo,
-          cameraId: detection.cameraId || 'cam_gate_1',
-          source: detection.source || 'FTP ANPR Camera',
-          confidence: detection.confidence || 0.98,
-          imageUrl: detection.imageUrl || detection.evidenceImageUrl || '',
-        }).catch(() => {});
+
+        const isFreshCapture = Date.now() - detectionMs <= 5 * 60 * 1000;
+        const isAfterClear = detectionMs >= Math.max(gateVehicleClearedAt || 0, lastPlatformClearedAt || 0);
+        if (detection.emitAlert !== false && isFreshCapture && isAfterClear) {
+          recordAndEmitVehicleAlert({
+            direction: 'IN',
+            vehicleRegNo: detection.vehicleRegNo,
+            cameraId: detection.cameraId || 'cam_gate_1',
+            source: detection.source || 'FTP ANPR Camera',
+            confidence: detection.confidence || 0.98,
+            imageUrl: detection.imageUrl || detection.evidenceImageUrl || '',
+          }).catch(() => {});
+        }
       }
     });
     ftpAnprWatcher.start();

@@ -8,24 +8,36 @@ import {
   RefreshCw,
   ArrowDownLeft,
   ArrowUpRight,
-  X,
   Image as ImageIcon,
+  AlertTriangle,
+  ZoomIn,
 } from 'lucide-react';
+import MobileImageZoomModal, { MobileZoomPreviewItem } from '@/components/mobile/MobileImageZoomModal';
 
 export default function MobileGateMonitor() {
   const { token } = useAuth();
   const { alertCounter } = useMobileApp();
-  const [feed, setFeed] = useState<{ activeCameraId?: string; cameras: any[]; events: any[] }>({
+  const [feed, setFeed] = useState<{
+    activeCameraId?: string;
+    cameras: any[];
+    events: any[];
+    allEvents?: any[];
+    latestValidVehicle?: any;
+  }>({
     cameras: [],
     events: [],
+    allEvents: [],
+    latestValidVehicle: null,
   });
   const [selectedCamId, setSelectedCamId] = useState<string>('cam_gate_1');
+  const [captureScope, setCaptureScope] = useState<'all' | 'camera'>('all');
+  const [plateFilter, setPlateFilter] = useState<'all' | 'valid'>('all');
   const [streamKey, setStreamKey] = useState<number>(() => Date.now());
   const [liveStreamOk, setLiveStreamOk] = useState<boolean>(false);
   const [streamFailed, setStreamFailed] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [loadingCaptures, setLoadingCaptures] = useState<boolean>(false);
-  const [previewItem, setPreviewItem] = useState<{ url: string; title: string; subtitle?: string } | null>(null);
+  const [previewItem, setPreviewItem] = useState<MobileZoomPreviewItem | null>(null);
 
   const loadGateFeed = useCallback(
     async (camId = selectedCamId, forceRefresh = false) => {
@@ -96,8 +108,18 @@ export default function MobileGateMonitor() {
 
   const selectedCameraObj = feed.cameras.find((c) => c.id === selectedCamId);
   const activeCameraName = formatMobileCameraName(selectedCameraObj || { id: selectedCamId });
-  const latestCapture = feed.events.find((e) => e.imageUrl) || null;
-  const latestVehicleEvent = feed.events[0] || null;
+  const baseCaptures = captureScope === 'all' && Array.isArray(feed.allEvents) && feed.allEvents.length > 0
+    ? feed.allEvents
+    : feed.events;
+  const visibleCaptures = plateFilter === 'valid'
+    ? baseCaptures.filter((e) => e.plateCaptured !== false)
+    : baseCaptures;
+  const latestCapture = visibleCaptures.find((e) => e.imageUrl) || baseCaptures.find((e) => e.imageUrl) || null;
+  const latestVehicleEvent =
+    feed.latestValidVehicle ||
+    baseCaptures.find((e) => e.plateCaptured !== false) ||
+    baseCaptures[0] ||
+    null;
   const latestFallbackUrl = latestCapture?.imageUrl ? resolveMediaUrl(latestCapture.imageUrl) : '';
 
   const handleSelectCamera = (camId: string) => {
@@ -219,12 +241,17 @@ export default function MobileGateMonitor() {
         {/* Active Vehicle Registration Bar */}
         <div className="px-3.5 py-3 bg-slate-950/70 border-t border-slate-800 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[11px] text-slate-400 uppercase font-semibold">Latest Vehicle Number</div>
-            <div className="text-base font-extrabold font-mono text-amber-400 truncate">
+            <div className="text-[11px] text-slate-400 uppercase font-semibold">Latest Vehicle Number (All FTPs)</div>
+            <div className={`text-base font-extrabold font-mono truncate ${latestVehicleEvent?.plateCaptured === false ? 'text-amber-300' : 'text-amber-400'}`}>
               {latestVehicleEvent?.vehicleRegNo || 'Waiting for vehicle'}
             </div>
+            {latestVehicleEvent?.source && (
+              <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                {latestVehicleEvent.source} • {new Date(latestVehicleEvent.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </div>
+            )}
           </div>
-          {latestVehicleEvent?.direction && (
+          {latestVehicleEvent?.direction && latestVehicleEvent?.plateCaptured !== false && (
             <span
               className={`px-2 py-0.5 rounded-md text-[11px] font-bold inline-flex items-center shrink-0 ${
                 latestVehicleEvent.direction === 'OUT'
@@ -243,21 +270,83 @@ export default function MobileGateMonitor() {
         </div>
       </div>
 
-      {/* Recent Gate & Platform Captures for Active Camera Tab */}
+      {/* Recent Gate & Platform Captures Across All FTPs */}
       <div className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-bold text-slate-200">Recent Gate &amp; Platform Captures</div>
-          <span className="text-[11px] text-slate-400 truncate max-w-[140px]">{activeCameraName}</span>
+          <span className="text-[11px] text-slate-400 truncate max-w-[140px]">
+            {captureScope === 'all' ? 'All FTP Cameras' : activeCameraName}
+          </span>
         </div>
 
-        {loadingCaptures && feed.events.length === 0 ? (
+        {/* Scope & Plate Clarity Filters */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCaptureScope('all')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                captureScope === 'all'
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'bg-slate-950 text-slate-400 border-slate-800'
+              }`}
+            >
+              All FTPs
+            </button>
+            <button
+              type="button"
+              onClick={() => setCaptureScope('camera')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                captureScope === 'camera'
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'bg-slate-950 text-slate-400 border-slate-800'
+              }`}
+            >
+              Selected Camera
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPlateFilter('all')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                plateFilter === 'all'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                  : 'bg-slate-950 text-slate-400 border-slate-800'
+              }`}
+            >
+              All Images
+            </button>
+            <button
+              type="button"
+              onClick={() => setPlateFilter('valid')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                plateFilter === 'valid'
+                  ? 'bg-amber-500 text-slate-950 border-amber-400'
+                  : 'bg-slate-950 text-slate-400 border-slate-800'
+              }`}
+            >
+              Valid Plates Only
+            </button>
+          </div>
+        </div>
+
+        {loadingCaptures && visibleCaptures.length === 0 ? (
           <p className="text-xs text-slate-400 py-4 text-center">Loading FTP captures...</p>
-        ) : feed.events.length === 0 ? (
-          <p className="text-xs text-slate-400 py-4 text-center">No captures found for {activeCameraName}.</p>
+        ) : visibleCaptures.length === 0 ? (
+          <p className="text-xs text-slate-400 py-4 text-center">
+            {plateFilter === 'valid'
+              ? 'No captures with clearly recognized vehicle numbers yet.'
+              : `No captures found for ${captureScope === 'all' ? 'FTP cameras' : activeCameraName}.`}
+          </p>
         ) : (
           <div className="divide-y divide-slate-800">
-            {feed.events.map((ev) => {
+            {visibleCaptures.map((ev) => {
               const imgUrl = resolveMediaUrl(ev.imageUrl);
+              const isUnclear = ev.plateCaptured === false;
+              const zoomWarning = isUnclear
+                ? ev.plateStatusMessage || 'Vehicle number is not clearly visible in this capture'
+                : undefined;
               return (
                 <div
                   key={ev.id}
@@ -266,6 +355,7 @@ export default function MobileGateMonitor() {
                     setPreviewItem({
                       url: imgUrl,
                       title: ev.vehicleRegNo,
+                      warningText: zoomWarning,
                       subtitle: `${ev.source || activeCameraName} • ${new Date(ev.timestamp).toLocaleString()}`,
                     })
                   }
@@ -273,38 +363,57 @@ export default function MobileGateMonitor() {
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     {imgUrl ? (
-                      <img
-                        src={imgUrl}
-                        alt={ev.vehicleRegNo}
-                        className="w-14 h-10 rounded-lg object-cover border border-slate-700 shrink-0 bg-slate-950"
-                      />
+                      <div className="relative w-16 h-11 rounded-lg overflow-hidden border border-slate-700 shrink-0 bg-slate-950">
+                        <img
+                          src={imgUrl}
+                          alt={ev.vehicleRegNo}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-black/70 text-amber-300">
+                          <ZoomIn className="h-2.5 w-2.5" />
+                        </span>
+                      </div>
                     ) : (
-                      <div className="w-14 h-10 rounded-lg bg-slate-800 flex items-center justify-center shrink-0">
+                      <div className="w-16 h-11 rounded-lg bg-slate-800 flex items-center justify-center shrink-0">
                         <Camera className="h-4 w-4 text-slate-500" />
                       </div>
                     )}
 
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-bold font-mono text-white truncate">{ev.vehicleRegNo}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center ${
-                            ev.direction === 'IN'
-                              ? 'bg-emerald-500/15 text-emerald-400'
-                              : 'bg-amber-500/15 text-amber-400'
-                          }`}
-                        >
-                          {ev.direction === 'IN' ? (
-                            <ArrowDownLeft className="h-2.5 w-2.5 mr-0.5" />
-                          ) : (
-                            <ArrowUpRight className="h-2.5 w-2.5 mr-0.5" />
-                          )}
-                          {ev.direction}
-                        </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {isUnclear ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300">
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <span>Number Not Clearly Visible</span>
+                          </span>
+                        ) : (
+                          <>
+                            <span className="text-xs font-bold font-mono text-white truncate">{ev.vehicleRegNo}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold inline-flex items-center ${
+                                ev.direction === 'IN'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-amber-500/15 text-amber-400'
+                              }`}
+                            >
+                              {ev.direction === 'IN' ? (
+                                <ArrowDownLeft className="h-2.5 w-2.5 mr-0.5" />
+                              ) : (
+                                <ArrowUpRight className="h-2.5 w-2.5 mr-0.5" />
+                              )}
+                              {ev.direction}
+                            </span>
+                          </>
+                        )}
                       </div>
                       <div className="text-[11px] text-slate-400 truncate">
                         {ev.source || activeCameraName}
                       </div>
+                      {isUnclear && (
+                        <div className="text-[10px] text-amber-200/80 truncate">
+                          Number not properly captured — tap image to zoom
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -319,31 +428,8 @@ export default function MobileGateMonitor() {
         )}
       </div>
 
-      {/* Fullscreen FTP Capture Modal */}
-      {previewItem && (
-        <div
-          className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-center p-4 gap-3"
-          onClick={() => setPreviewItem(null)}
-        >
-          <button
-            type="button"
-            className="absolute top-4 right-4 p-2 rounded-full bg-slate-800 text-white"
-            onClick={() => setPreviewItem(null)}
-          >
-            <X className="h-5 w-5" />
-          </button>
-          <img
-            src={previewItem.url}
-            alt={previewItem.title}
-            className="max-w-full max-h-[78vh] rounded-xl object-contain border border-slate-800"
-            onClick={(e) => e.stopPropagation()}
-          />
-          <div className="text-center space-y-0.5" onClick={(e) => e.stopPropagation()}>
-            <div className="text-sm font-bold font-mono text-amber-400">{previewItem.title}</div>
-            {previewItem.subtitle && <div className="text-xs text-slate-400">{previewItem.subtitle}</div>}
-          </div>
-        </div>
-      )}
+      {/* Fullscreen Pinch/Button Zoom Capture Modal */}
+      <MobileImageZoomModal item={previewItem} onClose={() => setPreviewItem(null)} />
     </div>
   );
 }

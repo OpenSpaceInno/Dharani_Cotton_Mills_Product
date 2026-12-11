@@ -48,6 +48,7 @@ class FtpAnprWatcher {
 
     this.pollIntervalMs = 5000;
     this.processedFiles = new Set();
+    this.recordedFiles = new Set();
     this.latestDetection = null;
     this.latestScaleDetection = null;
     this.isPolling = false;
@@ -310,22 +311,32 @@ class FtpAnprWatcher {
   /**
    * Helper: Mirror/copy a file from camera account (sarath) to user demo account (/Dharani)
    */
-  async mirrorToDharani(remoteSourcePath, fileName) {
+  async mirrorToDharani(remoteSourcePath, fileName, sourceCfg = null) {
     const srcClient = new ftp.Client();
     const destClient = new ftp.Client();
     srcClient.ftp.verbose = false;
     destClient.ftp.verbose = false;
 
+    const srcCfg = sourceCfg || this.cameraConfig;
     const tempFile = path.join(tempDir, `sync_${Date.now()}_${fileName}`);
 
     try {
+      // Skip mirroring if source and target are literally the same FTP user and folder
+      const sameAccount =
+        String(srcCfg.host || '') === String(this.demoConfig.host || '') &&
+        Number(srcCfg.port || 21) === Number(this.demoConfig.port || 21) &&
+        String(srcCfg.user || '').toLowerCase() === String(this.demoConfig.user || '').toLowerCase();
+      if (sameAccount && (!this.demoConfig.remoteDir || this.demoConfig.remoteDir === '/')) {
+        return true;
+      }
+
       // Connect to source
       await srcClient.access({
-        host: this.cameraConfig.host,
-        port: this.cameraConfig.port,
-        user: this.cameraConfig.user,
-        password: this.cameraConfig.password,
-        secure: this.cameraConfig.secure,
+        host: srcCfg.host,
+        port: srcCfg.port,
+        user: srcCfg.user,
+        password: srcCfg.password,
+        secure: srcCfg.secure,
       });
 
       // Download file locally to temp
@@ -597,7 +608,7 @@ class FtpAnprWatcher {
               const localUrl = await cacheSnapshotLocally(snapTarget);
               if (localUrl) newest.imageUrl = localUrl;
               console.log(`📸 [FTP ANPR] Baseline initialized from Camera FTP (${sourceCfg.user}, ${newest.cameraId}) with plate: ${newest.plate} (${newest.fileName})`);
-              await this.recordDetectionToDb(newest);
+              await this.recordDetectionToDb({ ...newest, emitAlert: false });
             }
           }
           for (const f of detectedFiles) {
@@ -629,16 +640,16 @@ class FtpAnprWatcher {
           if (localUrl) newFile.imageUrl = localUrl;
 
           if (sourceCfg.user !== this.demoConfig.user) {
-            await this.mirrorToDharani(newFile.remotePath, newFile.fileName);
+            await this.mirrorToDharani(newFile.remotePath, newFile.fileName, sourceCfg);
             if (matchedOv && !this.processedFiles.has(`${processedKeyPrefix}${matchedOv.name}`)) {
               this.processedFiles.add(`${processedKeyPrefix}${matchedOv.name}`);
-              await this.mirrorToDharani(matchedOv.remotePath, matchedOv.name);
+              await this.mirrorToDharani(matchedOv.remotePath, matchedOv.name, sourceCfg);
             }
           } else if (matchedOv) {
             this.processedFiles.add(`${processedKeyPrefix}${matchedOv.name}`);
           }
 
-          await this.recordDetectionToDb(newFile);
+          await this.recordDetectionToDb({ ...newFile, emitAlert: Boolean(newFile.isValidPlate) });
         }
 
         // Only run OCR fallback if no filename-based plate was seen recently
@@ -717,7 +728,7 @@ class FtpAnprWatcher {
           const newest = detectedFiles[0];
           if (!this.latestDetection || (newest.sortTime || 0) > (this.latestDetection.sortTime || 0)) {
             console.log(`📸 [FTP ANPR] Baseline initialized from /Dharani with latest plate: ${newest.plate} (${newest.fileName})`);
-            await this.recordDetectionToDb(newest);
+            await this.recordDetectionToDb({ ...newest, emitAlert: false });
           }
         }
         for (const f of detectedFiles) {
@@ -730,7 +741,7 @@ class FtpAnprWatcher {
       for (const newFile of [...newFiles].reverse()) {
         this.processedFiles.add(newFile.fileName);
         console.log(`📸 [FTP ANPR] DETECTED VEHICLE DIRECTLY IN /Dharani: ${newFile.plate}`);
-        await this.recordDetectionToDb(newFile);
+        await this.recordDetectionToDb({ ...newFile, emitAlert: Boolean(newFile.isValidPlate) });
       }
 
     } catch (err) {
@@ -744,11 +755,13 @@ class FtpAnprWatcher {
    * Save detected event into MySQL anpr_events and lookup matched vehicle
    */
   async recordDetectionToDb(fileData) {
-    const { plate, timestamp, fileName, sortTime, source, force, imageUrl, cameraId } = fileData;
+    const { plate, timestamp, fileName, sortTime, source, force, imageUrl, cameraId, emitAlert = true } = fileData;
     const cleanPlate = (plate || '').replace(/\s+/g, '').toUpperCase();
     const resolvedSortTime = sortTime || Date.now();
     const resolvedCameraId = cameraId || 'cam_gate_1';
     const event_id = `evt_FTP_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+    const recordKey = `${resolvedCameraId}:${fileName || cleanPlate}`;
+    const alreadyRecorded = Boolean(fileName) && this.recordedFiles.has(recordKey);
 
     // Build detection object and store in memory immediately so it is 100% accessible
     const detection = {
@@ -760,6 +773,7 @@ class FtpAnprWatcher {
       sortTime: resolvedSortTime,
       cameraId: resolvedCameraId,
       fileName,
+      emitAlert: Boolean(emitAlert) && !alreadyRecorded,
       ...(imageUrl ? { imageUrl, evidenceImageUrl: imageUrl } : {}),
       direction: 'entry',
       matchedVehicle: {
@@ -785,7 +799,20 @@ class FtpAnprWatcher {
     )) {
       this.latestScaleDetection = detection;
     }
-    this.notifyListeners(detection);
+    if (detection.emitAlert) {
+      this.notifyListeners(detection);
+    }
+
+    if (alreadyRecorded) {
+      return detection;
+    }
+    if (fileName) {
+      this.recordedFiles.add(recordKey);
+      if (this.recordedFiles.size > 1500) {
+        const firstKey = this.recordedFiles.values().next().value;
+        if (firstKey) this.recordedFiles.delete(firstKey);
+      }
+    }
 
     // Try to record into MySQL and enrich with vehicle master match
     try {
@@ -875,6 +902,7 @@ class FtpAnprWatcher {
         minAllowedTime: 0,
         maxAgeMs: 7 * 24 * 60 * 60 * 1000,
         includeAllGateSources: true,
+        emitAlert: false,
       });
       if (detected) {
         return detected;
@@ -883,7 +911,7 @@ class FtpAnprWatcher {
       const camLatest = await this.getLatestFromCameraSource().catch(() => null);
       if (camLatest) {
         await this.mirrorToDharani(camLatest.remotePath, camLatest.fileName).catch(() => {});
-        return await this.recordDetectionToDb({ ...camLatest, force: true });
+        return await this.recordDetectionToDb({ ...camLatest, force: true, emitAlert: false });
       }
       return null;
     } catch (err) {
@@ -952,7 +980,7 @@ class FtpAnprWatcher {
   /**
    * Fallback lookup on FTP specifically for Weighbridge Platform 1 (or all gate FTP cameras when requested)
    */
-  async syncLatestPlatform1Fallback({ minAllowedTime = 0, cameraIp = '192.168.10.202', maxAgeMs = 15 * 60 * 1000, includeAllGateSources = false } = {}) {
+  async syncLatestPlatform1Fallback({ minAllowedTime = 0, cameraIp = '192.168.10.202', maxAgeMs = 15 * 60 * 1000, includeAllGateSources = false, emitAlert = false } = {}) {
     const minTs = minAllowedTime > 0 ? minAllowedTime : (Date.now() - maxAgeMs);
 
     const inspectFtpSource = async (cfg, dir, label, defaultCameraId = 'cam_gate_1') => {
@@ -1084,8 +1112,11 @@ class FtpAnprWatcher {
       })[0] || null;
 
     if (best) {
-      console.log(`📸 [FTP ${includeAllGateSources ? 'Gate/Platform' : 'Platform 1'} Fallback] Matched vehicle ${best.plate} (${best.fileName} @ ${best.timestamp})`);
-      return await this.recordDetectionToDb(best);
+      const recordKey = `${best.cameraId || 'cam_scale_1'}:${best.fileName || best.plate}`;
+      if (!this.recordedFiles.has(recordKey)) {
+        console.log(`📸 [FTP ${includeAllGateSources ? 'Gate/Platform' : 'Platform 1'} Fallback] Matched vehicle ${best.plate} (${best.fileName} @ ${best.timestamp})`);
+      }
+      return await this.recordDetectionToDb({ ...best, emitAlert: Boolean(emitAlert) });
     }
 
     return null;

@@ -22,10 +22,8 @@ import {
   Layers,
   Activity,
   FileText,
-  Radio,
   IndianRupee,
   Eye,
-  Server,
   Zap,
 } from "lucide-react";
 import { useDashboard, PendingQueueItem, ProductBreakdownItem, GateScanItem } from "@/hooks/useDashboard";
@@ -38,7 +36,6 @@ import { useAuth } from "@/contexts/AuthContext";
 const Dashboard: React.FC = () => {
   const {
     stats,
-    scale,
     pendingQueue,
     productBreakdown,
     qualityBreakdown,
@@ -101,6 +98,88 @@ const Dashboard: React.FC = () => {
     (Array.isArray(role?.permissions) && role?.permissions.includes("all:manage")) ||
     (Array.isArray(role?.permissions) && role?.permissions.includes("users:manage")) ||
     (Array.isArray(role?.modules) && role?.modules.includes("/users"));
+
+  const canAccessReportsPage = canAccessRoute("/reports");
+
+  const handleOpenQualityReport = () => {
+    if (canAccessReportsPage) {
+      navigate(
+        selectedQualityFilter === "all"
+          ? "/reports?tab=quality"
+          : `/reports?tab=quality&quality=${encodeURIComponent(selectedQualityFilter)}`
+      );
+      return;
+    }
+    navigate(
+      selectedQualityFilter === "all"
+        ? "/weighbridge?reports=1"
+        : `/weighbridge?reports=1&quality=${encodeURIComponent(selectedQualityFilter)}`
+    );
+  };
+
+  const renderCottonQualityCard = () => (
+    <Card className="hover:shadow-md transition-shadow">
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <Layers className="h-4 w-4 text-purple-500" />
+            Cotton Grade Report Insights
+          </CardTitle>
+          <select
+            value={selectedQualityFilter}
+            onChange={(e) => setSelectedQualityFilter(e.target.value)}
+            aria-label="Filter cotton quality grade"
+            className="h-7 rounded-md border border-input bg-background px-2 text-[11px] font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+          >
+            <option value="all">All Grades</option>
+            {Array.from(
+              new Set([
+                "Grade A",
+                "Grade B",
+                "Grade C",
+                "Grade D",
+                ...qualityBreakdown.map((q) => q.grade),
+              ])
+            ).map((grade) => (
+              <option key={grade} value={grade}>
+                {grade}
+              </option>
+            ))}
+          </select>
+        </div>
+        <CardDescription className="text-xs">
+          Grade-wise net cotton weight &amp; slip summary
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2 text-xs">
+        <div className="space-y-2 max-h-[145px] overflow-y-auto pr-1">
+          {filteredQualityBreakdown.map((item) => (
+            <div key={item.grade} className="space-y-1 p-1.5 rounded-md bg-muted/40 border">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-foreground">{item.grade}</span>
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  <strong className="text-foreground">{Number(item.netQtl || 0).toFixed(2)} Qtl</strong> · {item.count} {item.count === 1 ? "slip" : "slips"}
+                </span>
+              </div>
+              <Progress value={item.sharePct || 0} className="h-1.5" />
+            </div>
+          ))}
+        </div>
+
+        <div className="pt-2 border-t flex items-center justify-between text-[11px] text-muted-foreground">
+          <span>
+            Filtered: {selectedQualityFilter === "all" ? "All Grades" : selectedQualityFilter}
+          </span>
+          <span
+            className="text-primary font-medium hover:underline cursor-pointer"
+            onClick={handleOpenQualityReport}
+          >
+            Generate Grade Report →
+          </span>
+        </div>
+      </CardContent>
+    </Card>
+  );
 
   return (
     <div className="space-y-6">
@@ -402,73 +481,7 @@ const Dashboard: React.FC = () => {
             </Card>
 
             {/* Card 4: Cotton Quality Report (Grades A/B/C/D + Filter) */}
-            <Card className="hover:shadow-md transition-shadow">
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Layers className="h-4 w-4 text-purple-500" />
-                    Cotton Quality Report
-                  </CardTitle>
-                  <select
-                    value={selectedQualityFilter}
-                    onChange={(e) => setSelectedQualityFilter(e.target.value)}
-                    aria-label="Filter cotton quality grade"
-                    className="h-7 rounded-md border border-input bg-background px-2 text-[11px] font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                  >
-                    <option value="all">All Grades</option>
-                    {Array.from(
-                      new Set([
-                        "Grade A",
-                        "Grade B",
-                        "Grade C",
-                        "Grade D",
-                        ...qualityBreakdown.map((q) => q.grade),
-                      ])
-                    ).map((grade) => (
-                      <option key={grade} value={grade}>
-                        {grade}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <CardDescription className="text-xs">
-                  Grade-wise net cotton weight &amp; slip summary
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2 text-xs">
-                <div className="space-y-2 max-h-[145px] overflow-y-auto pr-1">
-                  {filteredQualityBreakdown.map((item) => (
-                    <div key={item.grade} className="space-y-1 p-1.5 rounded-md bg-muted/40 border">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-foreground">{item.grade}</span>
-                        <span className="font-mono text-[11px] text-muted-foreground">
-                          <strong className="text-foreground">{Number(item.netQtl || 0).toFixed(2)} Qtl</strong> · {item.count} {item.count === 1 ? "slip" : "slips"}
-                        </span>
-                      </div>
-                      <Progress value={item.sharePct || 0} className="h-1.5" />
-                    </div>
-                  ))}
-                </div>
-
-                <div className="pt-2 border-t flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span>
-                    Filtered: {selectedQualityFilter === "all" ? "All Grades" : selectedQualityFilter}
-                  </span>
-                  <span
-                    className="text-primary font-medium hover:underline cursor-pointer"
-                    onClick={() =>
-                      navigate(
-                        selectedQualityFilter === "all"
-                          ? "/reports?tab=quality"
-                          : `/reports?tab=quality&quality=${encodeURIComponent(selectedQualityFilter)}`
-                      )
-                    }
-                  >
-                    View Quality Report →
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
+            {renderCottonQualityCard()}
           </div>
         )}
 
@@ -477,47 +490,8 @@ const Dashboard: React.FC = () => {
         {/* ========================================================= */}
         {activePerspective === "weighbridge" && (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-            {/* Card 1: Live Scale Indicator Readout */}
-            <Card className="border-primary/40 bg-gradient-to-br from-primary/5 via-card to-card hover:shadow-md transition-shadow">
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Radio className="h-4 w-4 text-emerald-500 animate-pulse" />
-                    Live COM3 Scale Indicator
-                  </CardTitle>
-                  <Badge className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30 text-[10px]">
-                    Connected
-                  </Badge>
-                </div>
-                <CardDescription className="text-xs">
-                  {scale.model || "Ventek VMS-WB"} Indicator on {scale.port || "COM3"}
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="p-3 rounded-lg bg-black/90 dark:bg-black/80 text-emerald-400 font-mono text-center border border-emerald-500/30 shadow-inner">
-                  <div className="text-3xl font-bold tracking-wider">
-                    {scale.liveWeight.toLocaleString()} <span className="text-base text-emerald-500">{scale.unit}</span>
-                  </div>
-                  <div className="flex items-center justify-center gap-2 mt-1 text-[10px]">
-                    <span className={`px-1.5 py-0.5 rounded ${scale.stable ? "bg-emerald-500/20 text-emerald-300" : "bg-amber-500/20 text-amber-300"}`}>
-                      {scale.stable ? "STABLE" : "MOTION"}
-                    </span>
-                    <span className={`px-1.5 py-0.5 rounded ${scale.zero ? "bg-blue-500/20 text-blue-300" : "bg-muted text-muted-foreground"}`}>
-                      {scale.zero ? "ZERO" : "LOADED"}
-                    </span>
-                  </div>
-                </div>
-
-                <Button
-                  size="sm"
-                  className="w-full text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white"
-                  onClick={() => navigate("/weighbridge")}
-                >
-                  <Scale className="h-3.5 w-3.5 mr-1.5" />
-                  Capture Scale Weight
-                </Button>
-              </CardContent>
-            </Card>
+            {/* Card 1: Cotton Grade Report Insights (replaces Live COM3 Scale Indicator) */}
+            {renderCottonQualityCard()}
 
             {/* Card 2: Vehicles Awaiting 2nd Weight Queue */}
             <Card className="lg:col-span-2 hover:shadow-md transition-shadow">

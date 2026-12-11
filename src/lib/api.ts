@@ -767,7 +767,7 @@ class ApiClient {
   }
 
   async getReportFilterOptions() {
-    return this.request<{ parties: string[]; products: string[]; statuses: string[]; users: string[] }>('/reports/filter-options');
+    return this.request<{ parties: string[]; products: string[]; statuses: string[]; users: string[]; qualities?: string[] }>('/reports/filter-options');
   }
 
   async searchReports(params: Record<string, any> = {}) {
@@ -942,13 +942,42 @@ class ApiClient {
       events: Array<{
         id: string;
         vehicleRegNo: string;
+        rawPlateText?: string;
+        plateCaptured?: boolean;
+        plateStatusMessage?: string;
         cameraId: string;
         direction: 'IN' | 'OUT';
         source: string;
+        ftpUser?: string;
         ftpFile?: string;
         imageUrl: string;
         timestamp: string;
+        sortTime?: number;
       }>;
+      allEvents?: Array<{
+        id: string;
+        vehicleRegNo: string;
+        rawPlateText?: string;
+        plateCaptured?: boolean;
+        plateStatusMessage?: string;
+        cameraId: string;
+        direction: 'IN' | 'OUT';
+        source: string;
+        ftpUser?: string;
+        ftpFile?: string;
+        imageUrl: string;
+        timestamp: string;
+        sortTime?: number;
+      }>;
+      latestValidVehicle?: {
+        id: string;
+        vehicleRegNo: string;
+        cameraId: string;
+        direction: 'IN' | 'OUT';
+        source: string;
+        imageUrl: string;
+        timestamp: string;
+      } | null;
     }>(`/mobile/gate-feed${qs ? `?${qs}` : ''}`);
   }
 

@@ -11,8 +11,15 @@ export interface ReportFilterParams {
   dateTo?: string;
   partyName?: string;
   material?: string;
+  product?: string;
+  quality?: string;
   status?: string;
+  transNoFrom?: string;
+  transNoTo?: string;
   vehicleNo?: string;
+  fwUser?: string;
+  swUser?: string;
+  firstDateWise?: boolean;
   user?: string;
 }
 

@@ -65,6 +65,7 @@ export default function MobileDashboard() {
           let completedToday = 0;
           let insideYardToday = 0;
           let netKgToday = 0;
+          const uniquePlates = new Set<string>();
           for (const item of txMap.values()) {
             if (!item.isToday) continue;
             if (item.isDone) {
@@ -75,8 +76,25 @@ export default function MobileDashboard() {
             }
           }
 
+          // Deduplicate unique vehicles today so IN & OUT of the same truck = 1 vehicle
+          if (Array.isArray(sessionsRes)) {
+            sessionsRes.forEach((s: any) => {
+              const p = String(s.vehicleRegNo || s.vehicle_reg_no || '').replace(/\s+/g, '').toUpperCase();
+              const d = toLocalDateIso(s.secondWeightTime || s.second_weight_time || s.updatedAt || s.updated_at || s.createdAt || s.created_at);
+              if (p && d === todayIso) uniquePlates.add(p);
+            });
+          }
+          if (Array.isArray(reportsRes?.slips)) {
+            reportsRes.slips.forEach((s: any) => {
+              const p = String(s.vehicleRegNo || s.vehicle_reg_no || s.vehicle_no || '').replace(/\s+/g, '').toUpperCase();
+              const d = toLocalDateIso(s.secondWeightTime || s.second_weight_time || s.createdAt || s.created_at);
+              if (p && d === todayIso) uniquePlates.add(p);
+            });
+          }
+
           res.kpis = {
             ...res.kpis,
+            vehiclesTotalToday: Math.max(Number(res.kpis.vehiclesTotalToday || 0), uniquePlates.size),
             completedSlipsToday: Math.max(Number(res.kpis.completedSlipsToday || 0), completedToday),
             insideYardCount: Math.max(Number(res.kpis.insideYardCount || 0), insideYardToday),
             pendingSlipsToday: Math.max(Number(res.kpis.pendingSlipsToday || 0), insideYardToday),
@@ -191,9 +209,9 @@ export default function MobileDashboard() {
             </span>
           </div>
           <div className="text-2xl font-extrabold text-white">
-            {kpis.vehiclesTotalToday ?? (kpis.vehiclesInToday + kpis.vehiclesOutToday)}
+            {kpis.vehiclesTotalToday ?? Math.max(kpis.vehiclesInToday || 0, kpis.vehiclesOutToday || 0)}
           </div>
-          <div className="text-[11px] text-emerald-300/80">Total active today</div>
+          <div className="text-[11px] text-emerald-300/80">Unique vehicles (IN &amp; OUT = 1)</div>
         </div>
 
         <div className="p-3.5 rounded-2xl bg-gradient-to-br from-amber-500/20 via-orange-950/40 to-slate-900 border border-amber-500/40 space-y-1 shadow-sm">

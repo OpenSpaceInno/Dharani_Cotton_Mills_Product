@@ -13,6 +13,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import MobileImageZoomModal, { MobileZoomPreviewItem } from '@/components/mobile/MobileImageZoomModal';
+import { getAuthToken } from '@/lib/authStorage';
 
 function getTodayIso(): string {
   const now = new Date();
@@ -29,7 +31,7 @@ function formatToDDMMYYYYDisplay(isoDate: string): string {
 }
 
 function getSlipLocalDateIso(slip: any): string {
-  const raw = slip?.createdAt || slip?.firstWeightTime || slip?.secondWeightTime;
+  const raw = slip?.secondWeightTime || slip?.createdAt || slip?.firstWeightTime;
   if (!raw) return '';
   const dt = new Date(raw);
   if (Number.isNaN(dt.getTime())) return '';
@@ -51,6 +53,7 @@ export default function MobileReports() {
   const [commodityOptions, setCommodityOptions] = useState<string[]>(ALL_STANDARD_PRODUCTS);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | number | null>(null);
+  const [previewItem, setPreviewItem] = useState<MobileZoomPreviewItem | null>(null);
   const [report, setReport] = useState<{
     summary: { count: number; totalGrossKg: number; totalTareKg: number; totalNetKg: number; totalNetMt: number };
     slips: any[];
@@ -444,16 +447,33 @@ export default function MobileReports() {
 
                     {Array.isArray(slip.evidence) && slip.evidence.length > 0 && (
                       <div className="flex gap-2 overflow-x-auto pb-1">
-                        {slip.evidence.map((ev: any, i: number) =>
-                          ev?.imageUrl ? (
+                        {slip.evidence.map((ev: any, i: number) => {
+                          if (!ev?.imageUrl) return null;
+                          const tok = getAuthToken();
+                          const origin = api.getOrigin();
+                          let resolvedUrl = String(ev.imageUrl);
+                          if (!resolvedUrl.startsWith('http://') && !resolvedUrl.startsWith('https://') && !resolvedUrl.startsWith('data:')) {
+                            resolvedUrl = `${origin}${resolvedUrl.startsWith('/') ? resolvedUrl : `/${resolvedUrl}`}`;
+                          }
+                          if (resolvedUrl.includes('/api/') && tok && !resolvedUrl.includes('token=')) {
+                            resolvedUrl += `${resolvedUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(tok)}`;
+                          }
+                          return (
                             <img
                               key={i}
-                              src={ev.imageUrl}
+                              src={resolvedUrl}
                               alt={`Evidence ${i + 1}`}
-                              className="h-16 w-24 rounded-lg object-cover border border-slate-700 shrink-0"
+                              onClick={() =>
+                                setPreviewItem({
+                                  url: resolvedUrl,
+                                  title: `${slip.vehicleRegNo || 'N/A'} • ${slip.slipNumber}`,
+                                  subtitle: `Evidence Photo ${i + 1}`,
+                                })
+                              }
+                              className="h-16 w-24 rounded-lg object-cover border border-slate-700 shrink-0 cursor-pointer active:opacity-80"
                             />
-                          ) : null
-                        )}
+                          );
+                        })}
                       </div>
                     )}
 
@@ -472,6 +492,8 @@ export default function MobileReports() {
           })
         )}
       </div>
+
+      <MobileImageZoomModal item={previewItem} onClose={() => setPreviewItem(null)} />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Scale,
   FileText,
@@ -120,6 +121,18 @@ export const Weighbridge: React.FC = () => {
   const [isPendingDrawerOpen, setIsPendingDrawerOpen] = useState(false);
   const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
   const [isReportsOpen, setIsReportsOpen] = useState(false);
+  const [reportInitialQuality, setReportInitialQuality] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    const wantsReports = searchParams.get('reports') === '1';
+    const paramQuality = searchParams.get('quality') || '';
+    if (wantsReports) {
+      setReportInitialQuality(paramQuality);
+      setIsReportsOpen(true);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
   const [isScaleBridgeOpen, setIsScaleBridgeOpen] = useState(false);
   const [searchFleetEnabled, setSearchFleetEnabled] = useState(false);
   const [isF5PrintOpen, setIsF5PrintOpen] = useState(false);
@@ -1743,8 +1756,12 @@ export const Weighbridge: React.FC = () => {
 
       <ReportsModal
         isOpen={isReportsOpen}
-        onClose={() => setIsReportsOpen(false)}
+        onClose={() => {
+          setIsReportsOpen(false);
+          setReportInitialQuality('');
+        }}
         sessions={sessions}
+        initialQuality={reportInitialQuality}
       />
 
       {/* Centered Record Saved Successfully Popup Modal */}

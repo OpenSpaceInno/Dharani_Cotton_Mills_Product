@@ -77,18 +77,21 @@ const DEFAULT_47_FIELDS: ReportFieldConfig[] = [
   { sNo: 44, fieldKey: 'Heap', fieldName: 'Heap', isSelected: false, displayOrder: 44 },
   { sNo: 45, fieldKey: 'FinalRate', fieldName: 'FinalRate', isSelected: false, displayOrder: 45 },
   { sNo: 46, fieldKey: 'MobileNo', fieldName: 'MobileNo', isSelected: true, displayOrder: 46 },
-  { sNo: 47, fieldKey: 'FinalWeight', fieldName: 'FinalWeight', isSelected: false, displayOrder: 47 }
+  { sNo: 47, fieldKey: 'FinalWeight', fieldName: 'FinalWeight', isSelected: false, displayOrder: 47 },
+  { sNo: 48, fieldKey: 'Quality', fieldName: 'Cotton Quality', isSelected: true, displayOrder: 48 }
 ];
 
 interface ReportsModalProps {
   isOpen: boolean;
   onClose: () => void;
   sessions?: WeighbridgeSession[];
+  initialQuality?: string;
 }
 
 export const ReportsModal: React.FC<ReportsModalProps> = ({
   isOpen,
   onClose,
+  initialQuality = '',
 }) => {
   const { toast } = useToast();
   const { company } = useCompany();
@@ -104,6 +107,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     dateTo: new Date().toISOString().split('T')[0],
     partyName: '',
     product: '',
+    quality: initialQuality || '',
     status: '',
     transNoFrom: '',
     transNoTo: '',
@@ -118,11 +122,13 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     products: string[];
     statuses: string[];
     users: string[];
+    qualities: string[];
   }>({
     parties: [],
     products: [],
     statuses: [],
-    users: []
+    users: [],
+    qualities: ['Grade A', 'Grade B', 'Grade C', 'Grade D'],
   });
 
   // 3. Search Results & View Mode
@@ -139,16 +145,36 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    const nextParams = initialQuality
+      ? { ...filterParams, quality: initialQuality }
+      : filterParams;
+    if (initialQuality && filterParams.quality !== initialQuality) {
+      setFilterParams(nextParams);
+    }
     loadFieldConfigs();
     loadFilterOptions();
-    executeSearch();
-  }, [isOpen]);
+    executeSearch(nextParams);
+  }, [isOpen, initialQuality]);
 
   const loadFieldConfigs = async () => {
     try {
       const serverFields = await api.getReportFields('default', 'weighment_report');
-      if (serverFields && serverFields.length === 47) {
-        setFields(serverFields);
+      if (serverFields && serverFields.length >= 47) {
+        const hasQualityField = serverFields.some((f) => f.fieldKey === 'Quality');
+        setFields(
+          hasQualityField
+            ? serverFields
+            : [
+                ...serverFields,
+                {
+                  sNo: serverFields.length + 1,
+                  fieldKey: 'Quality',
+                  fieldName: 'Cotton Quality',
+                  isSelected: true,
+                  displayOrder: serverFields.length + 1,
+                },
+              ]
+        );
       }
     } catch (err) {
       console.warn('Using default 47 report fields config:', err);
@@ -163,7 +189,8 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
           parties: opts.parties || [],
           products: opts.products || [],
           statuses: opts.statuses || [],
-          users: opts.users || []
+          users: opts.users || [],
+          qualities: Array.from(new Set(['Grade A', 'Grade B', 'Grade C', 'Grade D', ...(opts.qualities || [])])),
         });
       }
     } catch (e) {
@@ -171,11 +198,11 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     }
   };
 
-  const executeSearch = async () => {
+  const executeSearch = async (overrideParams?: ReportFilterParams) => {
     setIsSearching(true);
     setHasSearched(true);
     try {
-      const res = await api.searchReports(filterParams);
+      const res = await api.searchReports(overrideParams || filterParams);
       if (res && res.data) {
         setSearchResults(res.data);
       }
@@ -321,11 +348,12 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     const filterParts: string[] = [];
     if (filterParams.partyName) filterParts.push(`Party: ${filterParams.partyName}`);
     if (filterParams.product) filterParts.push(`Commodity: ${filterParams.product}`);
+    if (filterParams.quality) filterParts.push(`Quality: ${filterParams.quality}`);
     if (filterParams.status) filterParts.push(`Status: ${filterParams.status}`);
     if (filterParams.vehicleNo) filterParts.push(`Vehicle: ${filterParams.vehicleNo}`);
 
     const options = {
-      reportTitle: 'Weighment Report',
+      reportTitle: filterParams.quality ? `${filterParams.quality} Cotton Weighment Report` : 'Weighment Report',
       dateFrom: filterParams.dateFrom,
       dateTo: filterParams.dateTo,
       filterSummary: filterParts.join(' | '),
@@ -599,6 +627,26 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                     </select>
                   </div>
 
+                  {/* Row 3b: Cotton Quality Grade */}
+                  <span className="col-span-3 text-right pr-1 font-semibold text-slate-600 dark:text-slate-400">Cotton Quality</span>
+                  <div className="col-span-9">
+                    <select
+                      value={filterParams.quality || ''}
+                      onChange={(e) => {
+                        const next = { ...filterParams, quality: e.target.value };
+                        setFilterParams(next);
+                        executeSearch(next);
+                      }}
+                      className="w-full h-6 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-1 text-[11px] font-medium outline-none"
+                    >
+                      <option value="">-- All Cotton Grades --</option>
+                      {filterOptions.qualities.map((q) => (
+                        <option key={q} value={q}>{q}</option>
+                      ))}
+                      <option value="Unspecified">Unspecified</option>
+                    </select>
+                  </div>
+
                   {/* Row 4: Status */}
                   <span className="col-span-3 text-right pr-1 font-semibold text-slate-600 dark:text-slate-400">Status</span>
                   <div className="col-span-9">
@@ -774,7 +822,7 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 {/* Search, Party Total, Close Buttons */}
                 <div className="flex items-center gap-2">
                   <Button
-                    onClick={executeSearch}
+                    onClick={() => executeSearch()}
                     disabled={isSearching}
                     className="bg-teal-700 hover:bg-teal-800 text-white font-bold h-7 px-4 text-xs shadow"
                   >

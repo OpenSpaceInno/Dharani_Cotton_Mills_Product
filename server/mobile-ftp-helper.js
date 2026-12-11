@@ -6,6 +6,13 @@ import ftpAnprWatcher from './ftp-anpr-watcher.js';
 
 const ftpListCache = new Map();
 const FTP_LIST_CACHE_TTL_MS = 10000;
+const MOCK_PLATES = new Set(['KA05AB1234', 'MH02CD5678', 'DL01EF9012', 'TN09GH3456', 'GJ06IJ7890', 'MH12AB1234']);
+
+export function isValidStandardPlate(plate = '') {
+  const clean = String(plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  if (!clean || MOCK_PLATES.has(clean)) return false;
+  return Boolean(ftpAnprWatcher?.isStandardVehiclePlate?.(clean));
+}
 
 /**
  * Clean internal FTP tags from camera/event source labels for executive mobile views.
@@ -39,13 +46,51 @@ export function cleanCameraSourceLabel(source = '', cameraId = '') {
 /**
  * Resolve the matching FTP account profile (`dharani1`, `dharani2`, `dharani3`, etc.) for a given camera tab.
  */
-export async function resolveFtpProfileForCamera(pool, cameraId = 'cam_gate_1') {
+export async function resolveFtpProfileForCamera(pool, cameraId = 'cam_gate_1', ftpUserHint = '', remoteDirHint = '') {
   const [cams] = await pool.query(
     'SELECT device_id, name, location, ip_address FROM camera_devices ORDER BY created_at ASC'
   );
   const [ftps] = await pool.query(
     'SELECT id, name, host, port, username, password, remote_dir, secure, is_active FROM ftp_configs ORDER BY is_active DESC, created_at ASC'
   );
+
+  const hintUserLower = String(ftpUserHint || '').trim().toLowerCase();
+  if (hintUserLower) {
+    const hinted =
+      ftps.find((f) => String(f.username || '').toLowerCase() === hintUserLower && (!remoteDirHint || String(f.remote_dir || '/') === remoteDirHint) && Number(f.secure) === 0) ||
+      ftps.find((f) => String(f.username || '').toLowerCase() === hintUserLower);
+    if (hinted) {
+      const password = decryptSecret(hinted.password || '') || decryptSecret(process.env.FTP_PASSWORD || '');
+      const port = Number(hinted.port) || 2121;
+      return {
+        id: hinted.id,
+        host: hinted.host || process.env.FTP_HOST || 'ftp.activitsol.com',
+        port,
+        user: hinted.username,
+        password,
+        remoteDir: remoteDirHint || hinted.remote_dir || '/',
+        secure: port === 2121 ? false : Boolean(hinted.secure),
+        cameraId,
+        cameraName: cleanCameraSourceLabel(hinted.name || '', cameraId),
+        ipPrefix: hintUserLower === 'dharani2' ? '192.168.10.202' : hintUserLower === 'dharani3' ? '192.168.10.203' : '192.168.10.201',
+      };
+    }
+    const envDemoPass = decryptSecret(process.env.FTP_PASSWORD || '');
+    if (envDemoPass) {
+      return {
+        id: `hint_${hintUserLower}`,
+        host: process.env.FTP_HOST || 'ftp.activitsol.com',
+        port: Number(process.env.FTP_PORT) || 2121,
+        user: ftpUserHint.trim(),
+        password: envDemoPass,
+        remoteDir: remoteDirHint || '/',
+        secure: false,
+        cameraId,
+        cameraName: cleanCameraSourceLabel('', cameraId),
+        ipPrefix: hintUserLower === 'dharani2' ? '192.168.10.202' : hintUserLower === 'dharani3' ? '192.168.10.203' : '192.168.10.201',
+      };
+    }
+  }
 
   const cam = cams.find((c) => c.device_id === cameraId) || cams[0] || {
     device_id: cameraId,
@@ -127,10 +172,10 @@ export async function resolveFtpProfileForCamera(pool, cameraId = 'cam_gate_1') 
 }
 
 /**
- * List recent captured vehicle events directly from the active camera tab's FTP user directory.
+ * List recent captured vehicle events directly from a specific FTP profile.
+ * Separates verified valid number plates from overview/unclear captures cleanly.
  */
-export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_1', { refresh = false, limit = 15 } = {}) {
-  const profile = await resolveFtpProfileForCamera(pool, cameraId);
+async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit = 15 } = {}) {
   if (!profile || !profile.password) {
     return { ftpUser: null, captures: [] };
   }
@@ -176,6 +221,18 @@ export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_
           ...parsed,
           rawFileName: item.name,
         });
+      } else if (!/^\d+\.(jpg|jpeg|png)$/i.test(item.name)) {
+        // Track unrecognized snapshot filenames as unclear captures rather than hiding them completely if recent
+        const inferredCam = /(?:192\.168\.10\.202|\(CH2_)/i.test(item.name)
+          ? 'cam_scale_1'
+          : /(?:192\.168\.10\.203|\(CH3_)/i.test(item.name)
+            ? 'cam_gate_3'
+            : profile.cameraId;
+        overviews.push({
+          fileName: item.name,
+          sortTime,
+          cameraIdOverride: inferredCam,
+        });
       }
     }
 
@@ -184,9 +241,16 @@ export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_
 
     const usedOverviews = new Set();
     const captures = [];
+    const buildImageUrl = (fileName, camId) =>
+      `/api/mobile/ftp-image?cameraId=${encodeURIComponent(camId)}&file=${encodeURIComponent(fileName)}&ftpUser=${encodeURIComponent(profile.user || '')}&dir=${encodeURIComponent(dir)}`;
 
-    for (const ev of cropEvents) {
+    const validCropEvents = cropEvents.filter((ev) => isValidStandardPlate(ev.plate));
+    const noisyCropEvents = cropEvents.filter((ev) => !isValidStandardPlate(ev.plate));
+
+    // 1. Add properly captured valid Indian plates first, pairing with matching overview frame when present
+    for (const ev of validCropEvents) {
       if (captures.length >= limit) break;
+      const evCamId = ev.cameraId || profile.cameraId;
       let bestOv = null;
       let bestDiff = 20000;
       for (const ov of overviews) {
@@ -203,30 +267,76 @@ export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_
       if (bestOv) usedOverviews.add(bestOv.fileName);
 
       captures.push({
-        id: `ftp_${profile.cameraId}_${ev.plate}_${ev.sortTime || Date.now()}`,
+        id: `ftp_${evCamId}_${profile.user}_${ev.plate}_${ev.sortTime || Date.now()}`,
         vehicleRegNo: ev.plate,
-        cameraId: profile.cameraId,
-        source: cleanCameraSourceLabel(profile.cameraName, profile.cameraId),
+        plateCaptured: true,
+        plateStatusMessage: '',
+        cameraId: evCamId,
+        source: cleanCameraSourceLabel(profile.cameraName, evCamId),
+        ftpUser: profile.user,
+        ftpDir: dir,
         direction: 'IN',
-        imageUrl: `/api/mobile/ftp-image?cameraId=${encodeURIComponent(profile.cameraId)}&file=${encodeURIComponent(displayFile)}`,
+        imageUrl: buildImageUrl(displayFile, evCamId),
         ftpFile: displayFile,
         timestamp: ev.isoDate || new Date(ev.sortTime || Date.now()).toISOString(),
         sortTime: ev.sortTime || Date.now(),
       });
     }
 
-    // Include remaining recent overview frames if a camera uploads only LICENSE_PLATE_DETECTION frames
+    // 2. Partial/broken plate filenames: skip if a valid capture exists within ±20s; otherwise mark unclear
+    for (const ev of noisyCropEvents) {
+      if (captures.length >= limit) break;
+      const hasValidSibling = validCropEvents.some(
+        (v) => Math.abs((v.sortTime || 0) - (ev.sortTime || 0)) <= 20000
+      );
+      if (hasValidSibling) continue;
+
+      const evCamId = ev.cameraId || profile.cameraId;
+      let bestOv = null;
+      for (const ov of overviews) {
+        if (Math.abs((ov.sortTime || 0) - (ev.sortTime || 0)) <= 15000) {
+          bestOv = ov;
+          usedOverviews.add(ov.fileName);
+          break;
+        }
+      }
+      const displayFile = bestOv ? bestOv.fileName : ev.rawFileName;
+
+      captures.push({
+        id: `ftp_${evCamId}_${profile.user}_unclear_${ev.sortTime || Date.now()}_${ev.rawFileName}`,
+        vehicleRegNo: 'Number Not Clearly Visible',
+        rawPlateText: ev.plate || '',
+        plateCaptured: false,
+        plateStatusMessage: 'Vehicle number is not clearly visible in this capture — tap photo to zoom & verify',
+        cameraId: evCamId,
+        source: cleanCameraSourceLabel(profile.cameraName, evCamId),
+        ftpUser: profile.user,
+        ftpDir: dir,
+        direction: 'IN',
+        imageUrl: buildImageUrl(displayFile, evCamId),
+        ftpFile: displayFile,
+        timestamp: ev.isoDate || new Date(ev.sortTime || Date.now()).toISOString(),
+        sortTime: ev.sortTime || Date.now(),
+      });
+    }
+
+    // 3. Remaining unlinked overview images -> never fake camera name as plate; show clear message + vehicle image
     if (captures.length < limit) {
       for (const ov of overviews) {
         if (captures.length >= limit) break;
         if (usedOverviews.has(ov.fileName)) continue;
+        const ovCamId = ov.cameraIdOverride || profile.cameraId;
         captures.push({
-          id: `ftp_${profile.cameraId}_ov_${ov.sortTime || Date.now()}_${ov.fileName}`,
-          vehicleRegNo: profile.cameraName,
-          cameraId: profile.cameraId,
-          source: cleanCameraSourceLabel(profile.cameraName, profile.cameraId),
+          id: `ftp_${ovCamId}_${profile.user}_ov_${ov.sortTime || Date.now()}_${ov.fileName}`,
+          vehicleRegNo: 'Number Not Clearly Visible',
+          plateCaptured: false,
+          plateStatusMessage: 'Vehicle number is not clearly visible in this capture — tap photo to zoom & verify',
+          cameraId: ovCamId,
+          source: cleanCameraSourceLabel(profile.cameraName, ovCamId),
+          ftpUser: profile.user,
+          ftpDir: dir,
           direction: 'IN',
-          imageUrl: `/api/mobile/ftp-image?cameraId=${encodeURIComponent(profile.cameraId)}&file=${encodeURIComponent(ov.fileName)}`,
+          imageUrl: buildImageUrl(ov.fileName, ovCamId),
           ftpFile: ov.fileName,
           timestamp: new Date(ov.sortTime || Date.now()).toISOString(),
           sortTime: ov.sortTime || Date.now(),
@@ -234,7 +344,13 @@ export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_
       }
     }
 
-    captures.sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0));
+    captures.sort((a, b) => {
+      const tDiff = (b.sortTime || 0) - (a.sortTime || 0);
+      if (Math.abs(tDiff) <= 5000 && Boolean(a.plateCaptured) !== Boolean(b.plateCaptured)) {
+        return a.plateCaptured ? -1 : 1;
+      }
+      return tDiff;
+    });
     ftpListCache.set(cacheKey, { ts: Date.now(), captures });
     return { ftpUser: profile.user, captures: captures.slice(0, limit) };
   } catch (err) {
@@ -245,8 +361,13 @@ export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_
   }
 }
 
+export async function listRecentFtpCapturesForCamera(pool, cameraId = 'cam_gate_1', { refresh = false, limit = 15 } = {}) {
+  const profile = await resolveFtpProfileForCamera(pool, cameraId);
+  return listRecentFtpCapturesForProfile(profile, { refresh, limit });
+}
+
 /**
- * Refresh and fetch FTP image listings across all configured camera FTP locations (dharani1, dharani2, dharani3).
+ * Refresh and fetch combined FTP image listings across ALL configured FTP accounts (dharani1, dharani2, dharani3, /Dharani).
  */
 export async function refreshAllFtpCameraLocations(pool, { refresh = true, limit = 15 } = {}) {
   const [cams] = await pool.query(
@@ -260,19 +381,86 @@ export async function refreshAllFtpCameraLocations(pool, { refresh = true, limit
       'cam_gate_3',
     ])
   );
+
+  const profileMap = new Map();
+  for (const id of camIds) {
+    const p = await resolveFtpProfileForCamera(pool, id);
+    if (p && p.password) {
+      const key = `${p.host}:${p.port}:${String(p.user || '').toLowerCase()}:${p.remoteDir || '/'}`;
+      if (!profileMap.has(key)) profileMap.set(key, p);
+    }
+  }
+
+  // Also include demo /Dharani mirror folder if distinct from camera accounts
+  const demoCfg = ftpAnprWatcher?.demoConfig;
+  if (demoCfg && demoCfg.user && demoCfg.password) {
+    const demoDir = demoCfg.remoteDir || '/Dharani';
+    const demoKey = `${demoCfg.host}:${demoCfg.port}:${String(demoCfg.user).toLowerCase()}:${demoDir}`;
+    if (!profileMap.has(demoKey)) {
+      profileMap.set(demoKey, {
+        id: 'ftp_demo_dharani',
+        host: demoCfg.host,
+        port: demoCfg.port,
+        user: demoCfg.user,
+        password: demoCfg.password,
+        remoteDir: demoDir,
+        secure: Boolean(demoCfg.secure),
+        cameraId: 'cam_gate_1',
+        cameraName: 'Entry Gate Camera',
+        ipPrefix: '192.168.10.201',
+      });
+    }
+  }
+
   const results = await Promise.all(
-    camIds.map(async (id) => ({
-      cameraId: id,
-      ...(await listRecentFtpCapturesForCamera(pool, id, { refresh, limit })),
+    Array.from(profileMap.values()).map(async (profile) => ({
+      cameraId: profile.cameraId,
+      ...(await listRecentFtpCapturesForProfile(profile, { refresh, limit })),
     }))
   );
   return results;
 }
 
 /**
- * Download (with local disk cache) an image file from the resolved camera's FTP account.
+ * Flatten, deduplicate, and sort recent captures across ALL FTP locations (newest first).
  */
-export async function fetchFtpImageBuffer(pool, cameraId, rawFileName, snapshotsDir) {
+export async function listCombinedAllFtpCaptures(pool, { refresh = false, limit = 30 } = {}) {
+  const allResults = await refreshAllFtpCameraLocations(pool, { refresh, limit: Math.max(15, limit) });
+  const combined = [];
+  const seenKey = new Set();
+
+  for (const group of allResults) {
+    for (const item of group.captures || []) {
+      const fileKey = String(item.ftpFile || '').trim().toLowerCase();
+      const bucket = Math.floor((item.sortTime || 0) / 10000);
+      const dedupKey = item.plateCaptured
+        ? `${item.vehicleRegNo}:${bucket}`
+        : `file:${fileKey}`;
+      if (!seenKey.has(dedupKey)) {
+        seenKey.add(dedupKey);
+        combined.push(item);
+      }
+    }
+  }
+
+  combined.sort((a, b) => {
+    const tDiff = (b.sortTime || 0) - (a.sortTime || 0);
+    if (Math.abs(tDiff) <= 5000 && Boolean(a.plateCaptured) !== Boolean(b.plateCaptured)) {
+      return a.plateCaptured ? -1 : 1;
+    }
+    return tDiff;
+  });
+
+  return {
+    perCamera: allResults,
+    captures: combined.slice(0, limit),
+  };
+}
+
+/**
+ * Download (with local disk cache) an image file from the resolved camera/FTP account.
+ */
+export async function fetchFtpImageBuffer(pool, cameraId, rawFileName, snapshotsDir, ftpUserHint = '', remoteDirHint = '') {
   const safeFile = path.basename(String(rawFileName || '').trim());
   if (!safeFile || !/\.(jpg|jpeg|png)$/i.test(safeFile)) {
     throw new Error('Invalid image file name');
@@ -283,7 +471,7 @@ export async function fetchFtpImageBuffer(pool, cameraId, rawFileName, snapshots
     return fs.readFileSync(localPath);
   }
 
-  const profile = await resolveFtpProfileForCamera(pool, cameraId);
+  const profile = await resolveFtpProfileForCamera(pool, cameraId, ftpUserHint, remoteDirHint);
   if (!profile || !profile.password) {
     throw new Error('FTP configuration not available for this camera');
   }

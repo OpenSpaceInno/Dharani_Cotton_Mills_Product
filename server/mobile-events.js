@@ -3,7 +3,7 @@ import cloudSyncService from './cloud-sync-service.js';
 
 const sseClients = new Set();
 const recentAlertMap = new Map();
-const DEDUP_WINDOW_MS = 15000;
+const DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10 minutes cooldown per direction+plate for automated camera detections
 
 /**
  * Register a connected Admin mobile SSE client response stream.
@@ -66,18 +66,45 @@ export async function recordAndEmitVehicleAlert({
   if (!force && now - lastAt < DEDUP_WINDOW_MS) {
     return null;
   }
+
+  // Also check recent DB history on cold-start cache misses so backend restarts don't re-alert stationary trucks
+  if (!force && lastAt === 0) {
+    try {
+      const [recentDbRows] = await pool.query(
+        `SELECT created_at FROM mobile_alerts
+         WHERE direction = ? AND REPLACE(UPPER(vehicle_reg_no), ' ', '') = ?
+         ORDER BY created_at DESC LIMIT 1`,
+        [dir, cleanPlate]
+      );
+      if (recentDbRows && recentDbRows.length > 0 && recentDbRows[0].created_at) {
+        const lastDbMs = new Date(recentDbRows[0].created_at).getTime();
+        // Account for UTC vs local MySQL offset when created_at was inserted via UTC ISO string
+        const elapsedMs = Math.min(
+          Math.abs(now - lastDbMs),
+          Math.abs(now - (lastDbMs - 5.5 * 3600 * 1000))
+        );
+        if (Number.isFinite(elapsedMs) && elapsedMs < DEDUP_WINDOW_MS) {
+          recentAlertMap.set(dedupKey, now - elapsedMs);
+          return null;
+        }
+      }
+    } catch {}
+  }
+
   recentAlertMap.set(dedupKey, now);
 
   // Bound dedup map memory
   if (recentAlertMap.size > 500) {
     for (const [k, ts] of recentAlertMap.entries()) {
-      if (now - ts > 60000) recentAlertMap.delete(k);
+      if (now - ts > DEDUP_WINDOW_MS) recentAlertMap.delete(k);
     }
   }
 
   const plantId = process.env.PLANT_ID || 'PL01';
   const id = `MAL-${dir}-${now}-${Math.random().toString(36).slice(2, 7)}`;
-  const createdAtSql = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
+  const localNow = new Date(now);
+  const pad = (n) => String(n).padStart(2, '0');
+  const createdAtSql = `${localNow.getFullYear()}-${pad(localNow.getMonth() + 1)}-${pad(localNow.getDate())} ${pad(localNow.getHours())}:${pad(localNow.getMinutes())}:${pad(localNow.getSeconds())}`;
   const alertRecord = {
     id,
     plant_id: plantId,
