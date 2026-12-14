@@ -27,6 +27,9 @@ android/build
 android/app/build
 android/capacitor-cordova-android-plugins/build
 android/local.properties
+android/app/*.jks
+android/app/*.keystore
+android/app/keystore.properties
 android/app/src/main/assets/public
 server/temp_sync
 

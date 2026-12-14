@@ -38,29 +38,46 @@ function getSlipLocalDateIso(slip: any): string {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 }
 
+const DEFAULT_COTTON_QUALITIES = ['Grade A', 'Grade B', 'Grade C', 'Grade D'];
+const REPORTS_CACHE_KEY = 'dharani_mobile_reports_cache_v1';
+
+function readCachedReport() {
+  try {
+    const raw = sessionStorage.getItem(REPORTS_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function MobileReports() {
   const { alertCounter } = useMobileApp();
   const todayIso = useMemo(() => getTodayIso(), []);
+  const initialCachedReport = useMemo(() => readCachedReport(), []);
 
   const [fromDate, setFromDate] = useState<string>(todayIso);
   const [toDate, setToDate] = useState<string>(todayIso);
   const [party, setParty] = useState<string>('');
   const [commodity, setCommodity] = useState<string>('');
+  const [quality, setQuality] = useState<string>('');
   const [status, setStatus] = useState<string>('');
   const [vehicleRegNo, setVehicleRegNo] = useState<string>('');
 
   const [partyOptions, setPartyOptions] = useState<string[]>([]);
   const [commodityOptions, setCommodityOptions] = useState<string[]>(ALL_STANDARD_PRODUCTS);
-  const [loading, setLoading] = useState(true);
+  const [qualityOptions, setQualityOptions] = useState<string[]>(DEFAULT_COTTON_QUALITIES);
+  const [loading, setLoading] = useState(!initialCachedReport);
   const [expandedId, setExpandedId] = useState<string | number | null>(null);
   const [previewItem, setPreviewItem] = useState<MobileZoomPreviewItem | null>(null);
   const [report, setReport] = useState<{
     summary: { count: number; totalGrossKg: number; totalTareKg: number; totalNetKg: number; totalNetMt: number };
     slips: any[];
-  }>({
-    summary: { count: 0, totalGrossKg: 0, totalTareKg: 0, totalNetKg: 0, totalNetMt: 0 },
-    slips: [],
-  });
+  }>(
+    initialCachedReport || {
+      summary: { count: 0, totalGrossKg: 0, totalTareKg: 0, totalNetKg: 0, totalNetMt: 0 },
+      slips: [],
+    }
+  );
 
   const generateReport = useCallback(
     async (overrides?: {
@@ -68,6 +85,7 @@ export default function MobileReports() {
       toDate?: string;
       party?: string;
       commodity?: string;
+      quality?: string;
       status?: string;
       vehicleRegNo?: string;
     }) => {
@@ -75,6 +93,7 @@ export default function MobileReports() {
       const fTo = overrides?.toDate ?? toDate;
       const fParty = overrides?.party ?? party;
       const fCommodity = overrides?.commodity ?? commodity;
+      const fQuality = overrides?.quality ?? quality;
       const fStatus = overrides?.status ?? status;
       const fVehicle = overrides?.vehicleRegNo ?? vehicleRegNo;
 
@@ -86,6 +105,7 @@ export default function MobileReports() {
           toDate: fTo,
           party: fParty || undefined,
           commodity: fCommodity || undefined,
+          quality: fQuality || undefined,
           status: fStatus || undefined,
           vehicleRegNo: fVehicle || undefined,
           limit: 200,
@@ -93,15 +113,18 @@ export default function MobileReports() {
 
         const rawSlips = Array.isArray(res?.slips) ? res.slips : [];
 
-        // Collect all party and commodity names seen so dropdowns stay rich
+        // Collect all party, commodity, and Cotton Quality names seen so dropdowns stay rich
         const partySet = new Set<string>(res?.filters?.parties || []);
         const commSet = new Set<string>([...ALL_STANDARD_PRODUCTS, ...(res?.filters?.commodities || [])]);
+        const qualSet = new Set<string>([...DEFAULT_COTTON_QUALITIES, ...(res?.filters?.qualities || [])]);
         for (const s of rawSlips) {
           if (s.partyName && String(s.partyName).trim()) partySet.add(String(s.partyName).trim());
           if (s.material && String(s.material).trim()) commSet.add(String(s.material).trim());
+          if (s.quality && String(s.quality).trim()) qualSet.add(String(s.quality).trim());
         }
         setPartyOptions(Array.from(partySet).sort((a, b) => a.localeCompare(b)));
         setCommodityOptions(Array.from(commSet).sort((a, b) => a.localeCompare(b)));
+        setQualityOptions(Array.from(qualSet).sort((a, b) => a.localeCompare(b)));
 
         // Also enforce exact filter predicates client-side for complete consistency across backend versions
         const cleanVehFilter = fVehicle.replace(/\s+/g, '').toUpperCase();
@@ -113,6 +136,9 @@ export default function MobileReports() {
             return false;
           }
           if (fCommodity && String(s.material || '').trim().toLowerCase() !== fCommodity.trim().toLowerCase()) {
+            return false;
+          }
+          if (fQuality && String(s.quality || '').trim().toLowerCase() !== fQuality.trim().toLowerCase()) {
             return false;
           }
           if (fStatus) {
@@ -139,7 +165,7 @@ export default function MobileReports() {
         const totalNetKg = filteredSlips.reduce((sum, s) => sum + Number(s.nettWeight || 0), 0);
 
         const useServerSummary = res?.summary && filteredSlips.length === rawSlips.length;
-        setReport({
+        const nextReport = {
           summary: useServerSummary
             ? res.summary
             : {
@@ -150,14 +176,20 @@ export default function MobileReports() {
                 totalNetMt: Number((totalNetKg / 1000).toFixed(2)),
               },
           slips: filteredSlips,
-        });
+        };
+        setReport(nextReport);
+        if (!fParty && !fCommodity && !fQuality && !fStatus && !fVehicle && fFrom === todayIso && fTo === todayIso) {
+          try {
+            sessionStorage.setItem(REPORTS_CACHE_KEY, JSON.stringify(nextReport));
+          } catch {}
+        }
       } catch {
         toast.error('Unable to load weighment reports');
       } finally {
         setLoading(false);
       }
     },
-    [fromDate, toDate, party, commodity, status, vehicleRegNo]
+    [fromDate, toDate, party, commodity, quality, status, vehicleRegNo, todayIso]
   );
 
   useEffect(() => {
@@ -176,6 +208,7 @@ export default function MobileReports() {
     setToDate(todayIso);
     setParty('');
     setCommodity('');
+    setQuality('');
     setStatus('');
     setVehicleRegNo('');
     generateReport({
@@ -183,6 +216,7 @@ export default function MobileReports() {
       toDate: todayIso,
       party: '',
       commodity: '',
+      quality: '',
       status: '',
       vehicleRegNo: '',
     });
@@ -194,11 +228,12 @@ export default function MobileReports() {
       `Vehicle: ${slip.vehicleRegNo}`,
       `Party: ${slip.partyName || '-'}`,
       `Material: ${slip.material || '-'}`,
+      slip.quality ? `Cotton Quality: ${slip.quality}` : '',
       `1st Weight: ${slip.firstWeight} kg`,
       `2nd Weight: ${slip.secondWeight} kg`,
       `Net Weight: ${slip.nettWeight} kg`,
       `Status: ${slip.status}`,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     if (navigator.share) {
       try {
@@ -311,6 +346,23 @@ export default function MobileReports() {
           </div>
         </div>
 
+        {/* Cotton Quality Filter */}
+        <div className="space-y-1">
+          <label className="text-[11px] font-semibold text-slate-300 block">Cotton Quality</label>
+          <select
+            value={quality}
+            onChange={(e) => setQuality(e.target.value)}
+            className="w-full h-9 px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-amber-400"
+          >
+            <option value="">All Cotton Qualities</option>
+            {qualityOptions.map((qOpt) => (
+              <option key={qOpt} value={qOpt}>
+                {qOpt}
+              </option>
+            ))}
+          </select>
+        </div>
+
         {/* Status & Vehicle Reg No */}
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1">
@@ -413,7 +465,7 @@ export default function MobileReports() {
                       {slip.vehicleRegNo || 'N/A'}
                     </div>
                     <div className="text-xs text-slate-400 truncate">
-                      {slip.partyName || 'Walk-in'} • {slip.material || 'Material'}
+                      {slip.partyName || 'Walk-in'} • {slip.material || 'Material'}{slip.quality ? ` • ${slip.quality}` : ''}
                     </div>
                   </div>
 

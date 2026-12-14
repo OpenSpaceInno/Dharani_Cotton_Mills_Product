@@ -9,9 +9,9 @@ import {
 import {
   cleanCameraSourceLabel,
   isValidStandardPlate,
+  getCachedLatestValidFtpCapture,
   listRecentFtpCapturesForCamera,
   listCombinedAllFtpCaptures,
-  refreshAllFtpCameraLocations,
   fetchFtpImageBuffer,
 } from '../mobile-ftp-helper.js';
 
@@ -238,25 +238,40 @@ router.get('/dashboard', async (req, res) => {
     const { offsetMin, toIstDeltaMin } = await getDbIstDeltaMinutes();
     const todayIst = toIstDateStr(new Date());
 
-    const [[recentSlips], [recentSessions], [recentDayAlerts], [recentAnprRows], combinedFtp] =
+    const [[recentSlips], [recentSessions], [recentDayAlerts], [recentAnprRows]] =
       await Promise.all([
-        pool.query('SELECT * FROM weigh_slips ORDER BY created_at DESC LIMIT 300'),
-        pool.query('SELECT * FROM weighbridge_sessions ORDER BY created_at DESC LIMIT 300'),
         pool.query(
-          `SELECT * FROM mobile_alerts
+          `SELECT id, slip_number, transaction_no, vehicle_reg_no, vehicle_no,
+                  party_name, cultivator_name, material, product, quality,
+                  first_weight, second_weight, tare_weight, gross_weight, net_weight, nett_weight,
+                  total_amount, status, operator_name, created_at, first_weight_time, second_weight_time
+           FROM weigh_slips
+           ORDER BY created_at DESC LIMIT 300`
+        ),
+        pool.query(
+          `SELECT id, session_id, transaction_no, vehicle_reg_no, party_name, material, quality,
+                  first_weight, second_weight, tare_weight, gross_weight, net_weight,
+                  status, created_at, updated_at, first_weight_time, second_weight_time
+           FROM weighbridge_sessions
+           ORDER BY created_at DESC LIMIT 300`
+        ),
+        pool.query(
+          `SELECT id, plant_id, direction, vehicle_reg_no, camera_id, source,
+                  weight_kg, slip_number, material, party_name, image_url, details, created_at
+           FROM mobile_alerts
            WHERE created_at >= DATE_SUB(NOW(), INTERVAL 36 HOUR)
            ORDER BY created_at DESC
            LIMIT 300`
         ),
         pool.query(
-          `SELECT e.*, ev.file_url
+          `SELECT e.id, e.event_id, e.vehicle_reg_no, e.camera_id, e.source, e.direction,
+                  e.timestamp, e.created_at, ev.file_url
            FROM anpr_events e
            LEFT JOIN anpr_evidence ev ON e.event_id = ev.event_id
            WHERE COALESCE(e.timestamp, e.created_at) >= DATE_SUB(NOW(), INTERVAL 36 HOUR)
            ORDER BY e.id DESC
            LIMIT 100`
         ),
-        listCombinedAllFtpCaptures(pool, { refresh: false, limit: 20 }).catch(() => ({ captures: [] })),
       ]);
 
     // Merge weigh_slips + weighbridge_sessions deduplicated by transaction_no (or unique row key)
@@ -355,8 +370,8 @@ router.get('/dashboard', async (req, res) => {
         outCount: bucket.outPlates.size,
       }));
 
-    // Pick Latest On-Site Activity strictly from latest valid captured plate across all FTPs or ANPR DB
-    const latestValidFtp = (combinedFtp?.captures || []).find((c) => c.plateCaptured) || null;
+    // Pick Latest On-Site Activity without blocking on slow remote FTP connections
+    const latestValidFtp = getCachedLatestValidFtpCapture();
     const latestValidDb = recentAnprRows.find((e) => isValidStandardPlate(e.vehicle_reg_no)) || null;
     const latestValidDbTime = latestValidDb ? new Date(latestValidDb.timestamp || latestValidDb.created_at).getTime() || 0 : 0;
 
@@ -561,6 +576,7 @@ router.get('/reports', async (req, res) => {
     const party = String(req.query.party || '').trim();
     const commodity = String(req.query.commodity || '').trim();
     const statusFilter = String(req.query.status || '').trim().toLowerCase();
+    const qualityFilter = String(req.query.quality || '').trim();
     const vehicleRegNo = String(req.query.vehicleRegNo || '').trim().replace(/\s+/g, '');
     const q = String(req.query.q || '').trim();
     const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
@@ -610,6 +626,11 @@ router.get('/reports', async (req, res) => {
       }
     }
 
+    if (qualityFilter && qualityFilter.toLowerCase() !== 'all') {
+      whereClauses.push("LOWER(TRIM(COALESCE(quality, ''))) = ?");
+      params.push(qualityFilter.toLowerCase());
+    }
+
     if (vehicleRegNo) {
       const plateLike = `%${vehicleRegNo}%`;
       whereClauses.push("(REPLACE(UPPER(COALESCE(vehicle_reg_no, '')), ' ', '') LIKE ? OR REPLACE(UPPER(COALESCE(vehicle_no, '')), ' ', '') LIKE ?)");
@@ -624,7 +645,7 @@ router.get('/reports', async (req, res) => {
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    const [[rows], [totals], [partyRows], [commodityRows]] = await Promise.all([
+    const [[rows], [totals], [partyRows], [commodityRows], [qualityRows]] = await Promise.all([
       pool.query(`SELECT * FROM weigh_slips ${whereSql} ORDER BY created_at DESC LIMIT ?`, [...params, limit]),
       pool.query(
         `SELECT
@@ -653,6 +674,13 @@ router.get('/reports', async (req, res) => {
           SELECT TRIM(material) AS m FROM weighbridge_sessions WHERE material IS NOT NULL AND TRIM(material) != ''
         ) t ORDER BY val ASC LIMIT 200
       `),
+      pool.query(`
+        SELECT DISTINCT q AS val FROM (
+          SELECT TRIM(quality) AS q FROM weigh_slips WHERE quality IS NOT NULL AND TRIM(quality) != ''
+          UNION
+          SELECT TRIM(quality) AS q FROM weighbridge_sessions WHERE quality IS NOT NULL AND TRIM(quality) != ''
+        ) t ORDER BY val ASC LIMIT 50
+      `),
     ]);
 
     const t = totals[0] || {};
@@ -663,6 +691,7 @@ router.get('/reports', async (req, res) => {
       filters: {
         parties: partyRows.map((r) => r.val).filter(Boolean),
         commodities: commodityRows.map((r) => r.val).filter(Boolean),
+        qualities: qualityRows.map((r) => r.val).filter(Boolean),
       },
       summary: {
         count: Number(t.count || 0),

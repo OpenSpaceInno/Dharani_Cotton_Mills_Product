@@ -995,6 +995,7 @@ class ApiClient {
           toDate?: string;
           party?: string;
           commodity?: string;
+          quality?: string;
           status?: string;
           vehicleRegNo?: string;
           q?: string;
@@ -1009,6 +1010,7 @@ class ApiClient {
     if (opts.toDate) params.set('toDate', opts.toDate);
     if (opts.party) params.set('party', opts.party);
     if (opts.commodity) params.set('commodity', opts.commodity);
+    if (opts.quality) params.set('quality', opts.quality);
     if (opts.status) params.set('status', opts.status);
     if (opts.vehicleRegNo?.trim()) params.set('vehicleRegNo', opts.vehicleRegNo.trim());
     if (opts.q?.trim()) params.set('q', opts.q.trim());
@@ -1018,6 +1020,7 @@ class ApiClient {
       filters?: {
         parties: string[];
         commodities: string[];
+        qualities?: string[];
       };
       summary: {
         count: number;

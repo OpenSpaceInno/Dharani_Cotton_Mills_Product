@@ -12,8 +12,40 @@ const defaultSnapshotsDir = process.env.USER_DATA_DIR
   : path.resolve(__dirname, '..', 'public', 'snapshots');
 
 const ftpListCache = new Map();
-const FTP_LIST_CACHE_TTL_MS = 10000;
+const FTP_LIST_CACHE_TTL_MS = 30000;
+const FTP_STALE_MAX_MS = 180000;
 const MOCK_PLATES = new Set(['KA05AB1234', 'MH02CD5678', 'DL01EF9012', 'TN09GH3456', 'GJ06IJ7890', 'MH12AB1234']);
+
+/**
+ * Return latest cached valid plate capture instantaneously (0ms, no network I/O)
+ * for latency-sensitive endpoints like Mobile Dashboard.
+ */
+export function getCachedLatestValidFtpCapture() {
+  let best = null;
+  for (const entry of ftpListCache.values()) {
+    for (const cap of entry?.captures || []) {
+      if (cap?.plateCaptured && (!best || (cap.sortTime || 0) > (best.sortTime || 0))) {
+        best = cap;
+      }
+    }
+  }
+  const watcherLatest = [ftpAnprWatcher?.getLatestDetection?.(), ftpAnprWatcher?.getLatestScaleDetection?.()]
+    .filter((d) => d && d.vehicleRegNo && isValidStandardPlate(d.vehicleRegNo))
+    .sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0))[0] || null;
+  if (watcherLatest && (!best || (watcherLatest.sortTime || 0) >= (best.sortTime || 0))) {
+    return {
+      vehicleRegNo: watcherLatest.vehicleRegNo,
+      cameraId: watcherLatest.cameraId || 'cam_gate_1',
+      source: cleanCameraSourceLabel(watcherLatest.source, watcherLatest.cameraId),
+      direction: 'IN',
+      imageUrl: watcherLatest.imageUrl || watcherLatest.evidenceImageUrl || '',
+      timestamp: watcherLatest.timestamp,
+      sortTime: watcherLatest.sortTime || Date.now(),
+      plateCaptured: true,
+    };
+  }
+  return best;
+}
 
 export function isValidStandardPlate(plate = '') {
   const clean = String(plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
@@ -189,8 +221,22 @@ async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit
 
   const cacheKey = `${profile.cameraId}:${profile.user}:${profile.remoteDir}`;
   const cached = ftpListCache.get(cacheKey);
-  if (!refresh && cached && Date.now() - cached.ts < FTP_LIST_CACHE_TTL_MS) {
-    return { ftpUser: profile.user, captures: cached.captures.slice(0, limit) };
+  if (!refresh && cached) {
+    const ageMs = Date.now() - cached.ts;
+    if (ageMs < FTP_LIST_CACHE_TTL_MS) {
+      return { ftpUser: profile.user, captures: cached.captures.slice(0, limit) };
+    }
+    if (ageMs < FTP_STALE_MAX_MS && !cached.refreshing) {
+      // Stale-while-revalidate: serve immediately and refresh in background
+      cached.refreshing = true;
+      listRecentFtpCapturesForProfile(profile, { refresh: true, limit: Math.max(limit, 30) })
+        .catch(() => {})
+        .finally(() => {
+          const cur = ftpListCache.get(cacheKey);
+          if (cur) cur.refreshing = false;
+        });
+      return { ftpUser: profile.user, captures: cached.captures.slice(0, limit) };
+    }
   }
 
   const client = new ftp.Client(15000);

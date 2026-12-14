@@ -14,37 +14,59 @@ import {
 } from 'lucide-react';
 import MobileImageZoomModal, { MobileZoomPreviewItem } from '@/components/mobile/MobileImageZoomModal';
 
+const GATE_FEED_CACHE_PREFIX = 'dharani_mobile_gate_cache_v1_';
+
+function readGateFeedCache(camId: string) {
+  try {
+    const raw = sessionStorage.getItem(`${GATE_FEED_CACHE_PREFIX}${camId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function MobileGateMonitor() {
   const { token } = useAuth();
   const { alertCounter } = useMobileApp();
+  const [selectedCamId, setSelectedCamId] = useState<string>('cam_gate_1');
+  const initialGateCache = readGateFeedCache('cam_gate_1');
   const [feed, setFeed] = useState<{
     activeCameraId?: string;
     cameras: any[];
     events: any[];
     allEvents?: any[];
     latestValidVehicle?: any;
-  }>({
-    cameras: [],
-    events: [],
-    allEvents: [],
-    latestValidVehicle: null,
-  });
-  const [selectedCamId, setSelectedCamId] = useState<string>('cam_gate_1');
+  }>(() =>
+    initialGateCache || {
+      cameras: [],
+      events: [],
+      allEvents: [],
+      latestValidVehicle: null,
+    }
+  );
   const [plateFilter, setPlateFilter] = useState<'all' | 'valid'>('all');
   const [streamKey, setStreamKey] = useState<number>(() => Date.now());
   const [liveStreamOk, setLiveStreamOk] = useState<boolean>(false);
   const [streamFailed, setStreamFailed] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [loadingCaptures, setLoadingCaptures] = useState<boolean>(false);
+  const [loadingCaptures, setLoadingCaptures] = useState<boolean>(!initialGateCache);
   const [previewItem, setPreviewItem] = useState<MobileZoomPreviewItem | null>(null);
 
   const loadGateFeed = useCallback(
     async (camId = selectedCamId, forceRefresh = false) => {
+      const cached = readGateFeedCache(camId);
+      if (cached) {
+        setFeed(cached);
+        setLoadingCaptures(false);
+      }
       try {
         setRefreshing(true);
-        setLoadingCaptures(true);
+        if (!cached) setLoadingCaptures(true);
         const res = await api.getMobileGateFeed(camId, forceRefresh);
         setFeed(res);
+        try {
+          sessionStorage.setItem(`${GATE_FEED_CACHE_PREFIX}${camId}`, JSON.stringify(res));
+        } catch {}
         if (res.cameras?.length > 0 && !res.cameras.some((c) => c.id === camId)) {
           const preferred = res.cameras.find((c) => c.id === 'cam_gate_1') || res.cameras[0];
           setSelectedCamId(preferred.id);
@@ -60,7 +82,8 @@ export default function MobileGateMonitor() {
   );
 
   useEffect(() => {
-    loadGateFeed(selectedCamId, true);
+    // Load cached/server response instantly on tab open/switch; user Refresh or 60s timer triggers live FTP rescan
+    loadGateFeed(selectedCamId, false);
     const intervalId = setInterval(() => {
       loadGateFeed(selectedCamId, true);
     }, 60000);

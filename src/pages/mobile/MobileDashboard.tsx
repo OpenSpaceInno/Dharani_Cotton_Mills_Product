@@ -17,13 +17,25 @@ function toLocalDateIso(val: any): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+const DASHBOARD_CACHE_KEY = 'dharani_mobile_dashboard_cache_v1';
+
+function readCachedDashboard(): any {
+  try {
+    const raw = sessionStorage.getItem(DASHBOARD_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function MobileDashboard() {
   const { alertCounter } = useMobileApp();
-  const [data, setData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const initialCached = readCachedDashboard();
+  const [data, setData] = useState<any>(initialCached);
+  const [loading, setLoading] = useState(!initialCached);
   const [refreshing, setRefreshing] = useState(false);
 
-  const loadDashboard = useCallback(async (quiet = false) => {
+  const loadDashboard = useCallback(async (quiet = Boolean(readCachedDashboard())) => {
     try {
       if (!quiet) setLoading(true);
       setRefreshing(true);
@@ -105,6 +117,9 @@ export default function MobileDashboard() {
       }
 
       setData(res);
+      try {
+        sessionStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(res));
+      } catch {}
     } catch {
       // keep previous data on transient offline
     } finally {

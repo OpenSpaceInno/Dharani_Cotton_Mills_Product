@@ -152,6 +152,9 @@ app.use((req, res, next) => {
   if (req.secure || String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
+  if (req.path?.startsWith('/api/') && !req.path.includes('/ftp-image') && !req.path.includes('/snapshot')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  }
   res.header('Access-Control-Allow-Credentials', 'true');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
@@ -161,9 +164,9 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
-app.use('/snapshots', express.static(snapshotsDir));
+app.use('/snapshots', express.static(snapshotsDir, { dotfiles: 'deny', maxAge: '1h' }));
 if (snapshotsDir !== publicSnapshotsDir && fs.existsSync(publicSnapshotsDir)) {
-  app.use('/snapshots', express.static(publicSnapshotsDir));
+  app.use('/snapshots', express.static(publicSnapshotsDir, { dotfiles: 'deny', maxAge: '1h' }));
 }
 
 // Per-IP/username brute-force protection for login

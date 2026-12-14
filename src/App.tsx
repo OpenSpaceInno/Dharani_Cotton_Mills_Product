@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -9,21 +9,27 @@ import { CompanyProvider } from "@/contexts/CompanyContext";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { Layout } from "@/components/Layout";
 
-import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
-import GateMonitor from "./pages/GateMonitor";
-import Weighbridge from "./pages/Weighbridge";
-import Reports from "./pages/Reports";
-import DeviceConfig from "./pages/DeviceConfig";
-import CompanySettings from "./pages/CompanySettings";
-import UserManagement from "./pages/UserManagement";
-import NotFound from "./pages/NotFound";
-import MobileLogin from "./pages/mobile/MobileLogin";
-import MobileShell from "./pages/mobile/MobileShell";
-import MobileDashboard from "./pages/mobile/MobileDashboard";
-import MobileGateMonitor from "./pages/mobile/MobileGateMonitor";
-import MobileReports from "./pages/mobile/MobileReports";
-import MobileAlerts from "./pages/mobile/MobileAlerts";
+const Login = lazy(() => import("./pages/Login"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const GateMonitor = lazy(() => import("./pages/GateMonitor"));
+const Weighbridge = lazy(() => import("./pages/Weighbridge"));
+const Reports = lazy(() => import("./pages/Reports"));
+const DeviceConfig = lazy(() => import("./pages/DeviceConfig"));
+const CompanySettings = lazy(() => import("./pages/CompanySettings"));
+const UserManagement = lazy(() => import("./pages/UserManagement"));
+const NotFound = lazy(() => import("./pages/NotFound"));
+const MobileLogin = lazy(() => import("./pages/mobile/MobileLogin"));
+const MobileShell = lazy(() => import("./pages/mobile/MobileShell"));
+const MobileDashboard = lazy(() => import("./pages/mobile/MobileDashboard"));
+const MobileGateMonitor = lazy(() => import("./pages/mobile/MobileGateMonitor"));
+const MobileReports = lazy(() => import("./pages/mobile/MobileReports"));
+const MobileAlerts = lazy(() => import("./pages/mobile/MobileAlerts"));
+
+const RouteFallback = () => (
+  <div className="min-h-screen bg-slate-950 text-slate-300 flex items-center justify-center text-xs">
+    Loading...
+  </div>
+);
 
 const queryClient = new QueryClient();
 
@@ -40,7 +46,8 @@ const App = () => (
       <BrowserRouter>
         <AuthProvider>
           <CompanyProvider>
-            <Routes>
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
               {/* Public Auth Route */}
               <Route path="/login" element={isNativeMobileApp ? <Navigate to="/mobile/login" replace /> : <Login />} />
               <Route path="/mobile/login" element={<MobileLogin />} />
@@ -79,7 +86,8 @@ const App = () => (
                   </ProtectedRoute>
                 }
               />
-            </Routes>
+              </Routes>
+            </Suspense>
           </CompanyProvider>
         </AuthProvider>
       </BrowserRouter>
