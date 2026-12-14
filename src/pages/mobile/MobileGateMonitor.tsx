@@ -313,7 +313,12 @@ export default function MobileGateMonitor() {
         ) : (
           <div className="divide-y divide-slate-800">
             {visibleCaptures.map((ev) => {
-              const imgUrl = resolveMediaUrl(ev.imageUrl);
+              // In Valid Plates Only show plate capture when available; in All Images prefer full-vehicle overview for evidence
+              const preferredPath =
+                plateFilter === 'valid'
+                  ? (ev.plateCropUrl || ev.imageUrl)
+                  : (ev.overviewImageUrl || ev.imageUrl);
+              const imgUrl = resolveMediaUrl(preferredPath);
               const isUnclear = ev.plateCaptured === false;
               const zoomWarning = isUnclear
                 ? ev.plateStatusMessage || 'Vehicle number is not clearly visible in this capture'

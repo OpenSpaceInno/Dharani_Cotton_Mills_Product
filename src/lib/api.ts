@@ -951,6 +951,8 @@ class ApiClient {
         ftpUser?: string;
         ftpFile?: string;
         imageUrl: string;
+        overviewImageUrl?: string;
+        plateCropUrl?: string;
         timestamp: string;
         sortTime?: number;
       }>;

@@ -6733,10 +6733,15 @@ async function startServer() {
         }
         latestGateVehicleCache = detection;
 
+        const camId = detection.cameraId || 'cam_gate_1';
+        const isPlatformCam = isPlatform1CameraId(camId, detection.source);
         const isFreshCapture = Date.now() - detectionMs <= 20 * 60 * 1000;
-        const isAfterClear = detectionMs >= Math.max(gateVehicleClearedAt || 0, lastPlatformClearedAt || 0);
+        // Never suppress Entry Gate / Gate 3 detections when Platform 1 scale clears
+        const platformClearCutoff = isPlatformCam
+          ? Math.max((gateVehicleClearedAt || 0) - 60000, (lastPlatformClearedAt || 0) - 60000)
+          : 0;
+        const isAfterClear = !isPlatformCam || detectionMs >= platformClearCutoff;
         if (detection.emitAlert !== false && isFreshCapture && isAfterClear) {
-          const camId = detection.cameraId || 'cam_gate_1';
           const resolvedDir = await resolveGateAlertDirection(detection.vehicleRegNo, camId);
           recordAndEmitVehicleAlert({
             direction: resolvedDir,

@@ -110,6 +110,7 @@ export default function MobileShell() {
   };
 
   const seenAlertIdsRef = useRef<Set<string>>(loadPersistedSeenIds());
+  const hadPersistedHistoryRef = useRef<boolean>(seenAlertIdsRef.current.size > 0);
   const plateCooldownRef = useRef<Record<string, number>>(loadPlateCooldownMap());
   const alertsSeededRef = useRef(false);
 
@@ -282,10 +283,22 @@ export default function MobileShell() {
         if (cancelled || !Array.isArray(res?.alerts)) return;
 
         if (!alertsSeededRef.current) {
+          alertsSeededRef.current = true;
+          // On returning devices, surface fresh (<15m) alerts missed while app was sleeping/closed
+          if (hadPersistedHistoryRef.current) {
+            const cutoffMs = Date.now() - 15 * 60 * 1000;
+            const missedFresh = res.alerts.filter((a) => {
+              if (!a?.id || seenAlertIdsRef.current.has(a.id)) return false;
+              const ts = new Date(a.createdAt || 0).getTime();
+              return Number.isFinite(ts) && ts >= cutoffMs;
+            });
+            if (missedFresh.length > 0) {
+              missedFresh.slice(0, 3).reverse().forEach((a) => deliverIncomingAlert(a));
+            }
+          }
           res.alerts.forEach((a) => {
             if (a?.id) persistSeenAlertId(a.id);
           });
-          alertsSeededRef.current = true;
           return;
         }
 

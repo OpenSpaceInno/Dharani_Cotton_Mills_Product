@@ -1,8 +1,15 @@
 import * as ftp from 'basic-ftp';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { decryptSecret } from './security.js';
 import ftpAnprWatcher from './ftp-anpr-watcher.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const defaultSnapshotsDir = process.env.USER_DATA_DIR
+  ? path.join(process.env.USER_DATA_DIR, 'snapshots')
+  : path.resolve(__dirname, '..', 'public', 'snapshots');
 
 const ftpListCache = new Map();
 const FTP_LIST_CACHE_TTL_MS = 10000;
@@ -244,16 +251,29 @@ async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit
     overviews.sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0));
 
     const usedOverviews = new Set();
-    const captures = [];
     const buildImageUrl = (fileName, camId) =>
       `/api/mobile/ftp-image?cameraId=${encodeURIComponent(camId)}&file=${encodeURIComponent(fileName)}&ftpUser=${encodeURIComponent(profile.user || '')}&dir=${encodeURIComponent(dir)}`;
 
+    const findCachedGateOverview = (plate) => {
+      if (profile.cameraId !== 'cam_gate_1' || !fs.existsSync(defaultSnapshotsDir)) return '';
+      try {
+        const clean = String(plate || '').replace(/\s+/g, '').toUpperCase();
+        const files = fs.readdirSync(defaultSnapshotsDir);
+        const match = files.find((f) => f.startsWith('gate_ov_') && f.toUpperCase().includes(`_${clean}.`));
+        if (match) return `/snapshots/${match}`;
+      } catch {}
+      return '';
+    };
+
     const validCropEvents = cropEvents.filter((ev) => isValidStandardPlate(ev.plate));
     const noisyCropEvents = cropEvents.filter((ev) => !isValidStandardPlate(ev.plate));
+    const candidatePoolLimit = Math.max(limit * 3, 60);
 
-    // 1. Add properly captured valid Indian plates first, pairing with matching overview frame when present
-    for (const ev of validCropEvents) {
-      if (captures.length >= limit) break;
+    const validCaptures = [];
+    const unclearCaptures = [];
+
+    // 1. Collect recent valid plates + pair each with its full-vehicle overview when present
+    for (const ev of validCropEvents.slice(0, candidatePoolLimit)) {
       const evCamId = ev.cameraId || profile.cameraId;
       let bestOv = null;
       let bestDiff = 20000;
@@ -267,10 +287,13 @@ async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit
         }
       }
 
-      const displayFile = bestOv ? bestOv.fileName : ev.rawFileName;
       if (bestOv) usedOverviews.add(bestOv.fileName);
+      const localOverviewUrl = !bestOv ? findCachedGateOverview(ev.plate) : '';
+      const overviewUrl = bestOv ? buildImageUrl(bestOv.fileName, evCamId) : localOverviewUrl;
+      const cropUrl = buildImageUrl(ev.rawFileName, evCamId);
+      const displayFile = bestOv ? bestOv.fileName : ev.rawFileName;
 
-      captures.push({
+      validCaptures.push({
         id: `ftp_${evCamId}_${profile.user}_${ev.plate}_${ev.sortTime || Date.now()}`,
         vehicleRegNo: ev.plate,
         plateCaptured: true,
@@ -280,16 +303,17 @@ async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit
         ftpUser: profile.user,
         ftpDir: dir,
         direction: 'IN',
-        imageUrl: buildImageUrl(displayFile, evCamId),
+        imageUrl: overviewUrl || cropUrl,
+        overviewImageUrl: overviewUrl || '',
+        plateCropUrl: cropUrl,
         ftpFile: displayFile,
         timestamp: ev.isoDate || new Date(ev.sortTime || Date.now()).toISOString(),
         sortTime: ev.sortTime || Date.now(),
       });
     }
 
-    // 2. Partial/broken plate filenames: skip if a valid capture exists within ±20s; otherwise mark unclear
-    for (const ev of noisyCropEvents) {
-      if (captures.length >= limit) break;
+    // 2. Collect partial/unclear plate filenames (skipping siblings already matched cleanly within ±20s)
+    for (const ev of noisyCropEvents.slice(0, candidatePoolLimit)) {
       const hasValidSibling = validCropEvents.some(
         (v) => Math.abs((v.sortTime || 0) - (ev.sortTime || 0)) <= 20000
       );
@@ -305,8 +329,10 @@ async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit
         }
       }
       const displayFile = bestOv ? bestOv.fileName : ev.rawFileName;
+      const cropUrl = buildImageUrl(ev.rawFileName, evCamId);
+      const overviewUrl = bestOv ? buildImageUrl(bestOv.fileName, evCamId) : '';
 
-      captures.push({
+      unclearCaptures.push({
         id: `ftp_${evCamId}_${profile.user}_unclear_${ev.sortTime || Date.now()}_${ev.rawFileName}`,
         vehicleRegNo: 'Number Not Clearly Visible',
         rawPlateText: ev.plate || '',
@@ -317,46 +343,59 @@ async function listRecentFtpCapturesForProfile(profile, { refresh = false, limit
         ftpUser: profile.user,
         ftpDir: dir,
         direction: 'IN',
-        imageUrl: buildImageUrl(displayFile, evCamId),
+        imageUrl: overviewUrl || cropUrl,
+        overviewImageUrl: overviewUrl || '',
+        plateCropUrl: cropUrl,
         ftpFile: displayFile,
         timestamp: ev.isoDate || new Date(ev.sortTime || Date.now()).toISOString(),
         sortTime: ev.sortTime || Date.now(),
       });
     }
 
-    // 3. Remaining unlinked overview images -> never fake camera name as plate; show clear message + vehicle image
-    if (captures.length < limit) {
-      for (const ov of overviews) {
-        if (captures.length >= limit) break;
-        if (usedOverviews.has(ov.fileName)) continue;
-        const ovCamId = ov.cameraIdOverride || profile.cameraId;
-        captures.push({
-          id: `ftp_${ovCamId}_${profile.user}_ov_${ov.sortTime || Date.now()}_${ov.fileName}`,
-          vehicleRegNo: 'Number Not Clearly Visible',
-          plateCaptured: false,
-          plateStatusMessage: 'Vehicle number is not clearly visible in this capture — tap photo to zoom & verify',
-          cameraId: ovCamId,
-          source: cleanCameraSourceLabel(profile.cameraName, ovCamId),
-          ftpUser: profile.user,
-          ftpDir: dir,
-          direction: 'IN',
-          imageUrl: buildImageUrl(ov.fileName, ovCamId),
-          ftpFile: ov.fileName,
-          timestamp: new Date(ov.sortTime || Date.now()).toISOString(),
-          sortTime: ov.sortTime || Date.now(),
-        });
-      }
+    // 3. Always include unlinked whole-vehicle overview captures (_LICENSE_PLATE_DETECTION) for visual evidence
+    for (const ov of overviews.slice(0, candidatePoolLimit)) {
+      if (usedOverviews.has(ov.fileName)) continue;
+      const ovCamId = ov.cameraIdOverride || profile.cameraId;
+      unclearCaptures.push({
+        id: `ftp_${ovCamId}_${profile.user}_ov_${ov.sortTime || Date.now()}_${ov.fileName}`,
+        vehicleRegNo: 'Number Not Clearly Visible',
+        plateCaptured: false,
+        plateStatusMessage: 'Vehicle number is not clearly visible in this capture — tap photo to zoom & verify',
+        cameraId: ovCamId,
+        source: cleanCameraSourceLabel(profile.cameraName, ovCamId),
+        ftpUser: profile.user,
+        ftpDir: dir,
+        direction: 'IN',
+        imageUrl: buildImageUrl(ov.fileName, ovCamId),
+        overviewImageUrl: buildImageUrl(ov.fileName, ovCamId),
+        plateCropUrl: '',
+        ftpFile: ov.fileName,
+        timestamp: new Date(ov.sortTime || Date.now()).toISOString(),
+        sortTime: ov.sortTime || Date.now(),
+      });
     }
 
-    captures.sort((a, b) => {
+    const sortByNewest = (a, b) => {
       const tDiff = (b.sortTime || 0) - (a.sortTime || 0);
       if (Math.abs(tDiff) <= 5000 && Boolean(a.plateCaptured) !== Boolean(b.plateCaptured)) {
         return a.plateCaptured ? -1 : 1;
       }
       return tDiff;
-    });
+    };
+
+    // Keep top chronological mix of ALL images (whole-vehicle + unclear + valid) AND reserve recent valid captures
+    const merged = [...validCaptures.slice(0, limit), ...unclearCaptures.slice(0, limit)].sort(sortByNewest);
+    const seenIds = new Set();
+    const captures = [];
+    for (const c of merged) {
+      if (!seenIds.has(c.id)) {
+        seenIds.add(c.id);
+        captures.push(c);
+      }
+    }
+
     ftpListCache.set(cacheKey, { ts: Date.now(), captures });
-    return { ftpUser: profile.user, captures: captures.slice(0, limit) };
+    return { ftpUser: profile.user, captures: captures.slice(0, Math.max(limit, 30)) };
   } catch (err) {
     console.warn(`[Mobile FTP] Listing error for ${profile.cameraId} (${profile.user}):`, err.message);
     return { ftpUser: profile.user, captures: [] };

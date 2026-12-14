@@ -134,9 +134,17 @@ class FtpAnprWatcher {
   isAlertablePlate(plate = '') {
     const clean = String(plate || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
     if (this.isStandardVehiclePlate(clean)) return true;
-    // Allow 1-char OCR slips on genuine plates (e.g. T07UH1192, AP230640, S25T1234) while rejecting pure numeric noise
+    // Allow minor OCR drops (e.g. T07UH1192, AP230640, S25T1234, TS30953, KA563509) while rejecting pure numeric noise
     if (clean.length < 7 || clean.length > 12) return false;
-    return /^[A-Z]{1,3}[0-9]{1,2}[A-Z0-9]{1,4}[0-9]{3,4}$/.test(clean) && /[A-Z]/.test(clean) && /[0-9]{3,}/.test(clean);
+    return /^[A-Z]{1,3}[0-9]{1,2}[A-Z0-9]{0,4}[0-9]{3,4}$/.test(clean) && /[A-Z]/.test(clean) && /[0-9]{3,}/.test(clean);
+  }
+
+  /**
+   * Convert camera local IST wall-clock components into a UTC epoch Date regardless of server host timezone.
+   */
+  parseIstWallClockDate(year, month, day, hour, min, sec) {
+    const utcMs = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(min), Number(sec)) - 5.5 * 3600 * 1000;
+    return new Date(utcMs);
   }
 
   getPlateQualityScore(plate = '') {
@@ -160,7 +168,7 @@ class FtpAnprWatcher {
     if (camMatch) {
       plate = camMatch[1].toUpperCase();
       const [, , , year, month, day, hour, min, sec] = camMatch;
-      parsedLocalDate = new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(min), Number(sec));
+      parsedLocalDate = this.parseIstWallClockDate(year, month, day, hour, min, sec);
     }
 
     // Pattern 1b: Unknown_vehicleno_date&timestamp or Unkown_vehicleno_date&timestamp
@@ -232,13 +240,13 @@ class FtpAnprWatcher {
     if (!parsedLocalDate && !parsedEpochMs) {
       const dateMatch = fileName.match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
       if (dateMatch) {
-        parsedLocalDate = new Date(
-          Number(dateMatch[1]),
-          Number(dateMatch[2]) - 1,
-          Number(dateMatch[3]),
-          Number(dateMatch[4]),
-          Number(dateMatch[5]),
-          Number(dateMatch[6])
+        parsedLocalDate = this.parseIstWallClockDate(
+          dateMatch[1],
+          dateMatch[2],
+          dateMatch[3],
+          dateMatch[4],
+          dateMatch[5],
+          dateMatch[6]
         );
       }
     }
@@ -489,13 +497,13 @@ class FtpAnprWatcher {
   }
 
   /**
-   * Poll all configured camera FTP accounts (including dharani2 for Platform 1 192.168.10.202)
+   * Poll all configured camera FTP accounts concurrently so large platform folders never delay Entry Gate alerts
    */
   async pollCameraSource(isBaseline) {
     const sources = await this.loadCameraFtpSources();
-    for (const sourceCfg of sources) {
-      await this.pollSingleFtpSource(sourceCfg, isBaseline);
-    }
+    await Promise.allSettled(
+      sources.map((sourceCfg) => this.pollSingleFtpSource(sourceCfg, isBaseline))
+    );
   }
 
   /**
@@ -987,7 +995,7 @@ class FtpAnprWatcher {
   extractTimestampFromName(fileName, modifiedAt = null) {
     const m = String(fileName || '').match(/(20\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})[-_]?(\d{2})/);
     if (m) {
-      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+      const d = this.parseIstWallClockDate(m[1], m[2], m[3], m[4], m[5], m[6]);
       if (!Number.isNaN(d.getTime())) return d.getTime();
     }
     if (modifiedAt) {
